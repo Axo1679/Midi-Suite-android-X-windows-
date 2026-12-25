@@ -1,0 +1,142 @@
+// PFAviz++'s Preferences, with OmniMIDI's soundfont list and synthesizer settings as two pages of it. Changes show at once.
+#import "Fonts.h"
+#import "Screen.h"
+
+static NSString *const TABS[] = { @"Notes & keys", @"Statistics", @"Audio", @"Interface", @"Misc", @"3D view", @"Graphs", @"SoundFonts", @"Synthesizer" };
+static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", @"3x3 (9 samples)", @"4x4 (16 samples)" ]; }
+
+@implementation PrefsPage { __weak Screen *_on; UIScrollView *_scroll; Column *_page; Flow *_tabs; Row *_head; NSMutableArray<Btn *> *_btn; int _now, _picked; UIView *_cover; }
+- (instancetype)initWith:(Screen *)s {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _on = s; _picked = -1; self.backgroundColor = look().bg; __weak PrefsPage *me = self; _head = [Row new]; UILabel *t = text(@"Preferences"); t.font = [UIFont boldSystemFontOfSize:16]; [_head add:t width:-1]; [_head add:[[Btn alloc] initWith:@"OK" act:^{ PrefsPage *p = me; if (p) [p->_on closePrefs]; }] width:70]; [self addSubview:_head];
+        _tabs = [Flow new]; _tabs.gap = 4; _btn = [NSMutableArray new]; for (int i = 0; i < 9; i++) { Btn *b = [[Btn alloc] initWith:TABS[i] act:^{ PrefsPage *p = me; if (p) { [p tab:i]; [p->_on seen]; } }]; [_btn addObject:b]; [_tabs add:b width:0]; } [self addSubview:_tabs];
+        _scroll = [UIScrollView new]; _scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive; _scroll.alwaysBounceVertical = YES; [self addSubview:_scroll];
+        NSNotificationCenter *n = NSNotificationCenter.defaultCenter; [n addObserver:self selector:@selector(fonts) name:@"fonts" object:nil]; [n addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    }
+    return self;
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)fonts { if (_now == 7) [self tab:7]; }
+- (void)keyboard:(NSNotification *)n { const CGRect k = [self convertRect:[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil]; const CGFloat over = MAX(0, CGRectGetMaxY(_scroll.frame) - k.origin.y); _scroll.contentInset = _scroll.scrollIndicatorInsets = UIEdgeInsetsMake(0, 0, CGRectIsEmpty(k) ? 0 : over, 0); }
+- (void)layoutSubviews {
+    [super layoutSubviews]; const CGFloat w = self.bounds.size.width, in = w - 20; _head.frame = CGRectMake(10, 6, in, [_head sizeThatFits:CGSizeMake(in, 100)].height); CGFloat y = CGRectGetMaxY(_head.frame) + 6; const CGFloat h = [_tabs sizeThatFits:CGSizeMake(in, 1000)].height; _tabs.frame = CGRectMake(10, y, in, h); y += h + 6;
+    _scroll.frame = CGRectMake(0, y, w, MAX(0, self.bounds.size.height - y)); const CGFloat p = MIN(in, 1240), ph = [_page sizeThatFits:CGSizeMake(p, 1e6)].height; _page.frame = CGRectMake((w - p) / 2, 0, p, ph); _scroll.contentSize = CGSizeMake(w, ph); _cover.frame = self.bounds;
+}
+- (BOOL)beside { return _now == 5 || _now == 6 || _now <= 1; }
+- (void)tab:(int)n {
+    const CGPoint at = n == _now ? _scroll.contentOffset : CGPointZero; [self endEditing:YES]; _now = n; for (int i = 0; i < 9; i++) { _btn[(NSUInteger)i].lit = i == n; }
+    [_page removeFromSuperview]; _page = [Column new]; _page.pad = UIEdgeInsetsMake(6, 0, 20, 0); Columns *c = [Columns new];
+    switch (n) { case 0: [self keys:c]; break; case 1: [self stats:c]; break; case 2: [self audio:c]; break; case 3: [self face:c]; break; case 4: [self misc:c]; break; case 5: [self trail:c]; break; case 6: [self graphs:c]; break; case 7: [self list:c]; break; default: [self synth:c]; }
+    [_page add:c top:0]; __weak PrefsPage *me = self;
+    if (n != 7) [_page add:[[Btn alloc] initWith:@"Restore Defaults" act:^{ PrefsPage *p = me; if (!p) return; if (p->_now == 8) S.synthDefaults(); else { S.playerDefaults(); p.theme = YES; } p.restart = YES; [p->_on seen]; [p tab:p->_now]; }] top:14];
+    [_scroll addSubview:_page]; [self setNeedsLayout]; [self layoutIfNeeded]; _scroll.contentOffset = CGPointMake(0, MAX(0, MIN(at.y, _scroll.contentSize.height - _scroll.bounds.size.height)));
+}
+
+// ------------------------------------------------------------------ parts of the pages
+
+- (Group *)group:(NSString *)t in:(UIView *)c { Group *g = [[Group alloc] initWith:t]; [c addSubview:g]; return g; }
+- (void)sw:(Group *)g :(NSString *)s :(bool *)v { [self sw:g :s :v heard:0]; }
+/// heard: 0 what is seen; 1 what the synth takes at once; 2 the sound is started anew when Preferences closes.
+- (void)sw:(Group *)g :(NSString *)s :(bool *)v heard:(int)h { __weak PrefsPage *me = self; [g add:[[Check alloc] initWith:s on:*v round:NO act:^(int x) { *v = x != 0; [me did:h]; }] top:0]; }
+- (void)did:(int)h { if (h == 0) [_on seen]; else if (h == 1) [_on heard:NO]; else self.restart = YES; }
+- (UIView *)num:(NSString *)a value:(double)v :(double)lo :(double)hi unit:(NSString *)b act:(ToNum)f { Row *r = [Row new]; [r add:text(a) width:b.length ? 0 : -1]; Num *n = [[Num alloc] initWith:v low:lo high:hi act:f]; n.accessibilityLabel = a; [r add:n width:76]; if (b.length) [r add:text(b) width:-1]; return r; }
+- (void)num:(Group *)g :(NSString *)a :(int *)v :(double)lo :(double)hi :(NSString *)b heard:(int)h { __weak PrefsPage *me = self; [g add:[self num:a value:*v :lo :hi unit:b act:^(double x) { *v = (int)x; [me did:h]; }] top:6]; }
+- (void)pick:(Group *)g :(NSString *)a :(NSArray<NSString *> *)items :(int)at act:(ToInt)f { Row *r = [Row new]; [r add:text(a) width:0]; [r add:[[Combo alloc] initWith:a items:items at:at act:f] width:-1]; [g add:r top:6]; }
+- (void)slide:(Group *)g :(NSString *)s :(double)lo :(double)hi :(double)v :(NSString *)unit act:(ToNum)f {
+    UILabel *t = text([ns(decimal(v, 2)) stringByAppendingString:unit]); t.textAlignment = NSTextAlignmentRight; const bool whole = unit.length == 0 && hi == Settings::FPS_MOST;
+    Bar *b = [[Bar alloc] initWith:1000 value:(int)lround((v - lo) / (hi - lo) * 1000) name:s changed:^(int x) { double d = lo + (hi - lo) * x / 1000; d = whole ? std::round(d) : std::round(d * 100) / 100; t.text = [ns(decimal(d, 2)) stringByAppendingString:unit]; f(d); }];
+    Row *r = [Row new]; [r add:text(s) width:132]; [r add:b width:-1]; [r add:t width:60]; [g add:r top:0];
+}
+- (void)slide:(Group *)g :(NSString *)s :(double)lo :(double)hi :(double *)v :(NSString *)unit { __weak PrefsPage *me = self; [self slide:g :s :lo :hi :*v :unit act:^(double x) { *v = x; [me did:0]; }]; }
+- (UIView *)swatch:(int)c name:(NSString *)name act:(ToInt)f { __block int now = c; __weak PrefsPage *me = self; __block __weak Btn *weak; Btn *b = [[Btn alloc] initWith:@"" act:^{ [me color:name from:now act:^(int x) { now = x; weak.layer.backgroundColor = rgb(x).CGColor; f(x); }]; }]; weak = b; b.accessibilityLabel = name; b.layer.backgroundColor = rgb(c).CGColor; return b; }
+- (void)color:(NSString *)name from:(int)c act:(ToInt)f {
+    __block int now = c; Column *in = [Column new]; UILabel *h = text(name); h.font = [UIFont boldSystemFontOfSize:16]; [in add:h top:0]; UILabel *see = text(@" \n "); see.backgroundColor = rgb(c); [in add:see top:8]; NSArray<NSString *> *l = @[ @"Red", @"Green", @"Blue" ];
+    for (int i = 0; i < 3; i++) { const int sh = 16 - 8 * i; Row *r = [Row new]; [r add:text(l[(NSUInteger)i]) width:54]; [r add:[[Bar alloc] initWith:255 value:c >> sh & 255 name:l[(NSUInteger)i] changed:^(int x) { now = (now & ~(255 << sh)) | x << sh; see.backgroundColor = rgb(now); }] width:-1]; [in add:r top:4]; }
+    __weak PrefsPage *me = self; Act gone = ^{ PrefsPage *p = me; if (p) { [p->_cover removeFromSuperview]; p->_cover = nil; } }; Row *r = [Row new]; [r add:[[Btn alloc] initWith:@"Cancel" act:gone] width:-1]; [r add:[[Btn alloc] initWith:@"OK" act:^{ gone(); f(now); }] width:-1]; [in add:r top:12]; _cover = [[Cover alloc] initWith:in width:380]; [self addSubview:_cover]; [self setNeedsLayout];
+}
+
+// ------------------------------------------------------------------ the pages
+
+- (void)smooth:(Group *)g deep:(BOOL)deep { int *v = deep ? &S.ssTrail : &S.ssPfa; __weak PrefsPage *me = self; [self pick:g :@"Anti-aliasing (SSAA):" :SSAA_() :*v - 1 act:^(int x) { *v = x + 1; [me did:0]; }]; [g add:note(@"Smooths edges and movement: the picture is drawn larger and averaged. While playing it is lowered by itself where the graphics can't keep up.") top:4]; }
+- (void)keys:(UIView *)p {
+    ViewSettings &v = S.view; Group *g = [self group:@"Keys" in:p]; __weak PrefsPage *me = self; NSArray<NSString *> *n = @[ @"Show all 128 keys", @"Show all 88 keys", @"Show the song's keys", @"Show keys:" ]; const int id[] = { ViewSettings::ALL128, ViewSettings::ALL88, ViewSettings::SONG, ViewSettings::CUSTOM };
+    for (int i = 0; i < 4; i++) { const int k = id[i]; [g add:[[Check alloc] initWith:n[(NSUInteger)i] on:v.keys == k round:YES act:^(int x) { S.view.keys = k; [me did:0]; [me tab:0]; }] top:0]; }
+    if (v.keys == ViewSettings::CUSTOM) { NSMutableArray *ks = [NSMutableArray new]; NSArray *l = @[ @"C", @"C#", @"D", @"D#", @"E", @"F", @"F#", @"G", @"G#", @"A", @"A#", @"B" ]; for (int i = 0; i < 128; i++) [ks addObject:[NSString stringWithFormat:@"%@%d", l[(NSUInteger)(i % 12)], i / 12 - 1]]; Row *r = [Row new]; [r add:[[Combo alloc] initWith:@"First key" items:ks at:v.firstKey act:^(int x) { S.view.firstKey = x; [me did:0]; }] width:90]; [r add:text(@"through") width:0]; [r add:[[Combo alloc] initWith:@"Last key" items:ks at:v.lastKey act:^(int x) { S.view.lastKey = x; [me did:0]; }] width:90]; [g add:r top:0]; }
+    g = [self group:@"Note drawing (PFA view)" in:p]; [self sw:g :@"Clean drawing: leaves out quirks of the original's note drawing" :&v.clean]; [self sw:g :@"Show the key dividers and measure lines" :&v.lines];
+    [self pick:g :@"Key and note look:" :@[ @"Normal", @"Flat" ] :v.flat act:^(int x) { S.view.flat = x == 1; [me did:0]; }]; [self smooth:g deep:NO];
+    g = [self group:@"Track colours" in:p]; [g add:[self num:@"Colours:" value:(double)v.colors.size() :1 :128 unit:@"" act:^(double x) { std::vector<int> d = Tint::palette(MAX(16, (int)x)), &o = S.view.colors; const size_t was = o.size(); if (was == (size_t)x) return; o.resize((size_t)x); for (size_t i = was; i < o.size(); i++) o[i] = d[i]; [me did:0]; dispatch_async(dispatch_get_main_queue(), ^{ [me tab:0]; }); }] top:4];
+    [self pick:g :@"After the last colour:" :@[ @"then random", @"loop" ] :v.loopColors act:^(int x) { S.view.loopColors = x == 1; [me did:0]; }]; [g add:note(@"Tap a colour to change it.") top:6]; Flow *f = [Flow new]; f.gap = 6;
+    for (size_t i = 0; i < v.colors.size(); i++) [f add:[self swatch:v.colors[i] name:[NSString stringWithFormat:@"Track colour %zu", i + 1] act:^(int x) { if (i < S.view.colors.size()) S.view.colors[i] = x; [me did:0]; }] width:44];
+    [g add:f top:4];
+}
+- (void)stats:(UIView *)p {
+    __weak PrefsPage *me = self; Group *g = [self group:@"Lines" in:p]; for (int i = 0; i < Stats::LINES; i++) [g add:[[Check alloc] initWith:@(Stats::NAMES[i]) on:S.stats >> i & 1 round:NO act:^(int x) { S.stats = x ? S.stats | 1 << i : S.stats & ~(1 << i); [me did:0]; }] top:0];
+    g = [self group:@"Box" in:p]; [self num:g :@"Letter height:" :&S.statPx :6 :40 :@"" heard:0]; [self pick:g :@"Corner:" :@[ @"Top right", @"Top left", @"Bottom right", @"Bottom left" ] :S.statCorner act:^(int x) { S.statCorner = x; [me did:0]; }]; [self sw:g :@"Background" :&S.statBack]; [self sw:g :@"Text shadow" :&S.statShadow];
+}
+- (void)audio:(UIView *)p {
+    __weak PrefsPage *me = self; Group *g = [self group:@"Output" in:p]; NSArray<NSString *> *n = @[ @"Pre-Render: made ahead of playback, so dense passages play every note", @"Live: made as it plays, within the synthesizer's rendering time" ];
+    for (int i = 0; i < 2; i++) [g add:[[Check alloc] initWith:n[(NSUInteger)i] on:S.prerender == (i == 0) round:YES act:^(int x) { S.prerender = i == 0; [me did:2]; [me tab:2]; }] top:0];
+    g = [self group:@"Pre-Render" in:p]; [self num:g :@"Render ahead:" :&S.ahead :1 :60 :@"seconds" heard:2]; [self sw:g :@"Auto-degrade when the audio would run out" :&S.degrade heard:1]; [self sw:g :@"Limiter (keeps the audio under full scale)" :&S.synth.limiter heard:1];
+    g = [self group:@"Sending" in:p]; [self sw:g :@"Skip notes quieter than the velocity below" :&S.velFloor heard:1]; [self num:g :@"Velocity:" :&S.minVel :1 :127 :@"" heard:1]; [self sw:g :@"Collapse stacked notes" :&S.collapse heard:1]; [g add:note(@"In Pre-Render these are heard once the sound made ahead has been played.") top:4];
+}
+- (void)face:(UIView *)p {
+    __weak PrefsPage *me = self; Group *g = [self group:@"Look" in:p]; [self pick:g :@"Light or dark theme:" :@[ @"Dark", @"Light" ] :S.lightTheme act:^(int x) { S.lightTheme = x == 1; me.theme = YES; }]; [g add:note(@"The theme changes when Preferences is closed.") top:4];
+    g = [self group:@"Frame rate" in:p]; const int most = [_on screenRate]; NSArray<NSString *> *n = @[ [NSString stringWithFormat:@"As many as the screen can show (%d)", most], @"Limit" ];
+    for (int i = 0; i < 2; i++) [g add:[[Check alloc] initWith:n[(NSUInteger)i] on:(S.fpsMode == Settings::LIMIT) == (i == 1) round:YES act:^(int x) { S.fpsMode = i ? Settings::LIMIT : Settings::SCREEN; [me tab:3]; }] top:0];
+    if (S.fpsMode == Settings::LIMIT) [self slide:g :@"Frames a second" :10 :Settings::FPS_MOST :S.fpsLimit :@"" act:^(double x) { S.fpsLimit = (int)x; }]; [g add:note(@"iOS never lets an app draw more than the screen shows, so that is its unlimited.") top:2];
+    g = [self group:@"Window" in:p]; [self sw:g :@"Keep the playback toolbar in full screen" :&S.keepToolbar]; g = [self group:@"Playback" in:p]; [g add:[self num:@"Skip buttons skip:" value:S.skipSecs :0.1 :600 unit:@"seconds" act:^(double x) { S.skipSecs = x; }] top:4]; [self sw:g :@"Start songs paused after loading" :&S.startPaused];
+}
+- (void)misc:(UIView *)p { __weak PrefsPage *me = self; Group *g = [self group:@"Colours (PFA view)" in:p]; Row *r = [Row new]; [r add:text(@"Background:") width:0]; [r add:[self swatch:S.view.background name:@"Background" act:^(int x) { S.view.background = x; [me did:0]; }] width:44]; [r add:text(@"Bar:") width:0]; [r add:[self swatch:S.view.bar name:@"Bar" act:^(int x) { S.view.bar = x; [me did:0]; }] width:44]; [g add:r top:4]; }
+- (void)trail:(UIView *)p {
+    TrailSettings &t = S.trail; __weak PrefsPage *me = self; NSString *deg = @"\u00B0"; Group *g = [self group:@"Renderer" in:p]; [self sw:g :@"3D view (MIDITrail)" :&t.on]; [self smooth:g deep:YES]; [g add:note(@"The keys shown, the track colours and the note speed are the same settings for both views.") top:4];
+    g = [self group:@"Camera" in:p]; Flow *f = [Flow new]; f.gap = 6; for (int i = 0; i < 6; i++) [f add:[[Btn alloc] initWith:@(TrailSettings::PRESETS[i]) act:^{ S.trail.preset(i); [me did:0]; [me tab:5]; }] width:0]; [g add:f top:4]; [self sw:g :@"Vertical Notes" :&t.vertical];
+    [self slide:g :@"FOV" :20 :150 :&t.fov :deg]; [self slide:g :@"Camera Tilt" :0 :90 :&t.angle :deg]; [self slide:g :@"Camera Turn" :-180 :180 :&t.turn :deg]; [self slide:g :@"Camera Spin" :-180 :180 :&t.spin :deg]; [self slide:g :@"Camera X" :-20 :15 :&t.offsetX :@""]; [self slide:g :@"Camera Y" :0 :10 :&t.offsetY :@""]; [self slide:g :@"Camera Z" :-20 :20 :&t.offsetZ :@""]; [self slide:g :@"Notes shown ahead" :0 :20 :&t.distance :@""]; [self slide:g :@"Notes shown behind" :0 :20 :&t.back :@""];
+    g = [self group:@"Visuals" in:p]; [self sw:g :@"3D Notes" :&t.box]; [self sw:g :@"Light Shade (sides of 3D Notes)" :&t.lightShade]; [self sw:g :@"Same Width Notes" :&t.sameWidth]; [self sw:g :@"Keyboard Clips Notes" :&t.clip]; [self sw:g :@"On note hit: Change Size" :&t.changeSize]; [self sw:g :@"On note hit: Change Tint" :&t.changeTint];
+    [self slide:g :@"Note Width Ratio" :0.5 :1 :&t.noteWidth :@""]; [self sw:g :@"Show Keyboard" :&S.view.keyboard]; [self sw:g :@"Tilt Keys" :&t.tilt]; [self sw:g :@"Strength from Note Velocity" :&t.velocity]; [self slide:g :@"Key Press Speed" :0 :1 :&t.down :@""]; [self slide:g :@"Key Unpress Speed" :0 :1 :&t.up :@""];
+    g = [self group:@"Aura" in:p]; [self sw:g :@"Note Aura Enabled" :&t.aura]; [self slide:g :@"Strength" :1 :3 :&t.auraStrength :@""]; [self slide:g :@"Radius" :1 :100 :&t.auraRadius :@""];
+}
+- (void)graphs:(UIView *)p {
+    GraphSettings &s = S.graphs; __weak PrefsPage *me = self; Group *g = [self group:@"Graphs" in:p]; [self sw:g :@"Show the graphs" :&s.on];
+    for (int i = 0; i < 3; i++) {
+        Row *r = [Row new]; [r add:[[Check alloc] initWith:@(Graphs::NAMES[i]) on:s.show[i] round:NO act:^(int x) { S.graphs.show[i] = x != 0; [me did:0]; [me tab:6]; }] width:-1]; [r add:[self swatch:s.color[i] name:[@(Graphs::NAMES[i]) stringByAppendingString:@" colour"] act:^(int x) { S.graphs.color[i] = x; [me did:0]; }] width:44]; [g add:r top:6]; if (!s.show[i]) continue;
+        Flow *f = [Flow new]; [f add:[[Combo alloc] initWith:@"Drawn as" items:@[ @"Filled", @"A line" ] at:s.line[i] act:^(int x) { S.graphs.line[i] = x == 1; [me did:0]; }] width:104]; [f add:[[Combo alloc] initWith:@"Its text at" items:@[ @"The left", @"The right" ] at:s.right[i] act:^(int x) { S.graphs.right[i] = x == 1; [me did:0]; }] width:114];
+        [f add:[[Combo alloc] initWith:@"Place" items:@[ @"1st (top)", @"2nd", @"3rd" ] at:s.place[i] act:^(int x) { int *a = S.graphs.place; for (int j = 0; j < 3; j++) if (j != i && a[j] == x) a[j] = a[i]; a[i] = x; [me did:0]; [me tab:6]; }] width:114]; [g add:f top:2];
+    }
+    [self pick:g :@"Corner:" :@[ @"Top right", @"Top left", @"Bottom right", @"Bottom left" ] :s.corner act:^(int x) { S.graphs.corner = x; [me did:0]; }]; [self pick:g :@"Bottom:" :@[ @"At zero", @"At the lowest value shown" ] :!s.zero act:^(int x) { S.graphs.zero = x == 0; [me did:0]; }]; NSString *px = @"pixels as at 1080p";
+    [self num:g :@"Span:" :&s.spanMs :1 :600000 :@"ms" heard:0]; [self num:g :@"Width of a graph:" :&s.cx :60 :3840 :px heard:0]; [self num:g :@"Height of a graph:" :&s.cy :30 :2160 :px heard:0]; [self num:g :@"Font size:" :&s.fontPx :6 :200 :px heard:0]; [self num:g :@"Scale follows up in:" :&s.growMs :0 :10000 :@"ms (0: at once)" heard:0]; [self num:g :@"Scale follows down in:" :&s.shrinkMs :0 :10000 :@"ms (0: at once)" heard:0];
+    [self sw:g :@"Vertical scale" :&s.scale]; Row *r = [Row new]; [r add:[[Check alloc] initWith:@"A line at the highest value shown" on:s.maxLine round:NO act:^(int x) { S.graphs.maxLine = x != 0; [me did:0]; }] width:-1]; [r add:[self swatch:s.maxColor name:@"Highest value line colour" act:^(int x) { S.graphs.maxColor = x; [me did:0]; }] width:44]; [g add:r top:2]; [g add:note(@"The background and text shadow are the statistics box's.") top:4];
+}
+- (void)changed { Fonts::save(); Fonts::reload(); }
+- (void)list:(UIView *)p {
+    __weak PrefsPage *me = self; Group *g = [self group:@"SoundFonts" in:p]; auto &l = Fonts::lines; if (_picked >= (int)l.size()) _picked = -1; const int at = _picked;
+    [g add:[[Btn alloc] initWith:@"Add..." act:^{ PrefsPage *x = me; if (x) [x->_on addFonts]; }] top:6];
+    for (int i = 0; i < (int)l.size(); i++) {
+        const FontLine &f = l[(size_t)i]; std::string s = Fonts::shown(f); if (f.size > 0) s += "  (" + sizeText(f.size) + ")"; if (!f.on) s += "  - off"; if (!f.error.empty()) s += "  - " + f.error;
+        Btn *b = [[Btn alloc] initWith:ns(s) act:^{ PrefsPage *x = me; if (x) { x->_picked = x->_picked == i ? -1 : i; [x tab:7]; } }]; b.lit = i == at; [g add:b top:4];
+    }
+    if (l.empty()) [g add:note(@"This list is empty, so nothing will sound. Tap Add to choose .sf2 or .sf2v2 files.") top:8]; [g add:note(Fonts::loading ? @"Loading..." : @"Tap a SoundFont to change it. The last one overrides the ones above it.") top:8]; if (at < 0) return;
+    g = [self group:ns(Fonts::shown(l[(size_t)at])) in:p]; FontLine &f = l[(size_t)at]; auto set = [g, at, me](NSString *t, bool v, void (^a)(FontLine &, bool)) { const int k = at; __weak PrefsPage *y = me; [g add:[[Check alloc] initWith:t on:v round:NO act:^(int x) { if (k < (int)Fonts::lines.size()) a(Fonts::lines[(size_t)k], x != 0); [y changed]; }] top:0]; };
+    set(@"On", f.on, ^(FontLine &q, bool x) { q.on = x; }); set(@"Use as XG drumset", f.xg, ^(FontLine &q, bool x) { q.xg = x; }); set(@"Preload to RAM", f.preload, ^(FontLine &q, bool x) { q.preload = x; });
+    Row *r = [Row new]; auto move = [r, at, me](NSString *t, int d) { const int k = at, j = at + d; __weak PrefsPage *y = me; Btn *b = [[Btn alloc] initWith:t act:^{ PrefsPage *x = y; if (!x || j < 0 || j >= (int)Fonts::lines.size()) return; std::swap(Fonts::lines[(size_t)k], Fonts::lines[(size_t)j]); x->_picked = j; [x changed]; }]; b.enabled = at + d >= 0 && at + d < (int)Fonts::lines.size(); [r add:b width:-1]; }; move(@"Up", -1); move(@"Down", 1);
+    [r add:[[Btn alloc] initWith:@"Remove" act:^{ [me remove:at]; }] width:-1]; [g add:r top:8];
+}
+- (void)remove:(int)at {
+    if (at >= (int)Fonts::lines.size()) return;
+    const FontLine f = Fonts::lines[(size_t)at]; const bool own = Fonts::own(f); UIAlertController *c = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Remove %@?", ns(Fonts::shown(f))] message:own ? @"It comes back when the app starts with an empty list." : @"MIDI Suite's copy of it is deleted. The file you added it from is kept." preferredStyle:UIAlertControllerStyleAlert];
+    [c addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [c addAction:[UIAlertAction actionWithTitle:@"Remove" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { if (at < (int)Fonts::lines.size() && Fonts::lines[(size_t)at].name == f.name) { Fonts::lines.erase(Fonts::lines.begin() + at); if (!own) [NSFileManager.defaultManager removeItemAtPath:@(Fonts::path(f).c_str()) error:nil]; self->_picked = -1; [self changed]; } }]]; [front() presentViewController:c animated:YES completion:nil];
+}
+- (void)synth:(UIView *)p {
+    SynthSettings &s = S.synth; __weak PrefsPage *me = self; Group *g = [self group:@"Audio engine settings" in:p]; [self num:g :@"Voice limit (1 to 100,000 voices)" :&s.voices :1 :100000 :@"" heard:1]; [self num:g :@"Maximum rendering time in Live mode (Percentage, set to 0% to disable it)" :&s.maxCpu :0 :100 :@"" heard:1];
+    static const int hz[] = { 96000, 48000, 44100, 32000, 22050 }; int at = 1; NSMutableArray *hs = [NSMutableArray new]; for (int i = 0; i < 5; i++) { [hs addObject:[NSString stringWithFormat:@"%d", hz[i]]]; if (hz[i] == s.rate) at = i; } [self pick:g :@"Output sample rate (in Hertz)" :hs :at act:^(int x) { S.synth.rate = hz[x]; [me did:2]; }];
+    [g add:[[Check alloc] initWith:@"Enable sinc interpolation (Improves audio quality, but increases rendering time)" on:S.sinc round:NO act:^(int x) { S.sinc = x != 0; [me did:1]; [me tab:8]; }] top:6]; if (S.sinc) [self pick:g :@"Conversion quality:" :@[ @"8 point sinc", @"16 point sinc", @"32 point sinc", @"64 point sinc" ] :S.sincPoints == 64 ? 3 : S.sincPoints == 32 ? 2 : S.sincPoints == 16 ? 1 : 0 act:^(int x) { S.sincPoints = 8 << x; [me did:1]; }];
+    [self sw:g :@"Enable reverb and chorus (Disabling this can reduce rendering time)" :&s.effects heard:1]; [self slide:g :@"Reverb" :0 :300 :s.reverb * 100 :@"%" act:^(double x) { S.synth.reverb = x / 100; [me did:1]; }]; [self slide:g :@"Chorus" :0 :300 :s.chorus * 100 :@"%" act:^(double x) { S.synth.chorus = x / 100; [me did:1]; }];
+    [self sw:g :@"Disable stereophonic rendering" :&s.mono heard:1]; [self sw:g :@"Disable fade-out when killing an old note (could cause clicks)" :&s.noFade heard:1]; [self sw:g :@"Always ramp-in the start of a sample in a SoundFont (Disabling it could cause audio clicks)" :&s.rampIn heard:1]; [self sw:g :@"Use linear attack phase in SoundFont modulation envelopes" :&s.linAttMod heard:1]; [self sw:g :@"Use linear decay and release phases in volume envelopes" :&s.linDecVol heard:1];
+    [self sw:g :@"Do not limit SF2 generator values to emulate Creative/SoundBlaster hardware" :&s.noGenLimits heard:1]; [self slide:g :@"Volume" :0 :500 :S.knob * 100 :@"%" act:^(double x) { S.knob = x / 100; [me did:1]; }];
+    g = [self group:@"Synthesizer settings" in:p]; [self sw:g :@"Only release the oldest instance of a note upon note-off event (Could increase rendering time)" :&s.oldestOff heard:1]; [g add:[[Check alloc] initWith:@"Preload SoundFonts to RAM" on:S.preload round:NO act:^(int x) { S.preload = x != 0; if (x) Fonts::reload(); }] top:0]; [self num:g :@"Rendering threads (each plays a share of the keys)" :&s.threads :1 :8 :@"" heard:2];
+    [self num:g :@"Transpose (keys)" :&s.transpose :-127 :127 :@"" heard:1]; [g add:[self num:@"Concert pitch A4 (Hz)" value:440 * std::pow(2, s.cents / 1200) :220 :880 unit:@"" act:^(double x) { S.synth.cents = 1200 * std::log(x / 440) / std::log(2.0); [me did:1]; }] top:6];
+    [self sw:g :@"Limit key range to 88 keys (Excluding drums channel)" :&s.limit88 heard:1]; [self sw:g :@"Ignore system reset events when the system mode is unchanged" :&s.keepMode heard:1]; [self sw:g :@"Ignore notes in between two velocity values" :&s.ignoreNotes heard:1]; [self num:g :@"Lowest (0-127):" :&s.ignoreLo :0 :127 :@"" heard:1]; [self num:g :@"Highest (0-127):" :&s.ignoreHi :0 :127 :@"" heard:1];
+    [self sw:g :@"Override length of note events" :&s.overrideLength heard:1]; [g add:[self num:@"Length (s):" value:s.length :0.01 :60 unit:@"" act:^(double x) { S.synth.length = x; [me did:1]; }] top:0]; [self sw:g :@"Add delay to noteoff events" :&s.delayOff heard:1]; [g add:[self num:@"Length (s):" value:s.offDelay :0.01 :60 unit:@"" act:^(double x) { S.synth.offDelay = x; [me did:1]; }] top:0];
+    g = [self group:@"Debug and legacy settings" in:p]; [self sw:g :@"Ignore all MIDI events" :&s.ignoreAll heard:1]; [self sw:g :@"Set all the NoteON events to full velocity" :&s.fullVelocity heard:1];
+}
+@end

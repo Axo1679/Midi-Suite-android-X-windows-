@@ -1,0 +1,40 @@
+// Every setting of the app, and its words for the statistics: Prefs.java and Stats.java, without what iOS has no use for.
+#pragma once
+#include "Graphs.h"
+#include "Synth.h"
+#include "Trail.h"
+
+struct Settings {
+    ViewSettings view; TrailSettings trail; GraphSettings graphs; SynthSettings synth;
+    int stats = 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7, statCorner = 0, statPx = 12; bool statBack = true, statShadow = true;
+    bool prerender = true, degrade = true, collapse = false, velFloor = false; int ahead = 10, minVel = 20;
+    bool lightTheme = false, keepToolbar = false, startPaused = false; double skipSecs = 5;
+    int ssPfa = 2, ssTrail = 2; enum { SCREEN, LIMIT, UNLIMITED, FPS_MOST = 120 }; int fpsMode = SCREEN, fpsLimit = 60;
+    double volume = 1; bool mute = false; bool sinc = false, preload = false; int sincPoints = 8; double knob = 1;
+    Settings();
+    template <class F> void own(F f) {
+        f("stats", stats); f("statCorner", statCorner); f("statPx", statPx); f("statBack", statBack); f("statShadow", statShadow); f("prerender", prerender); f("degrade", degrade); f("collapse", collapse); f("velFloor", velFloor); f("ahead", ahead); f("minVel", minVel);
+        f("light", lightTheme); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);
+        f("sinc", sinc); f("preload", preload); f("sincPoints", sincPoints); f("knob", knob);
+        SynthSettings &s = synth; f("rate", s.rate); f("voices", s.voices); f("threads", s.threads); f("maxCpu", s.maxCpu); f("effects", s.effects); f("mono", s.mono); f("noFade", s.noFade); f("rampIn", s.rampIn); f("linAttMod", s.linAttMod); f("linDecVol", s.linDecVol);
+        f("noGenLimits", s.noGenLimits); f("oldestOff", s.oldestOff); f("limit88", s.limit88); f("keepMode", s.keepMode); f("fullVelocity", s.fullVelocity); f("ignoreAll", s.ignoreAll); f("ignoreNotes", s.ignoreNotes); f("ignoreLo", s.ignoreLo); f("ignoreHi", s.ignoreHi);
+        f("overrideLength", s.overrideLength); f("length", s.length); f("delayOff", s.delayOff); f("offDelay", s.offDelay); f("transpose", s.transpose); f("cents", s.cents); f("reverb", s.reverb); f("chorus", s.chorus); f("limiter", s.limiter);
+    }
+    /// As lines of name=value; load leaves what the text does not name, or not rightly.
+    std::string save(); void load(const std::string &text);
+    void playerDefaults(); void synthDefaults(); void fix();
+    /// The synth's settings as the switches on screen combine to.
+    SynthSettings forSynth() const { SynthSettings s = synth; s.points = sinc ? sincPoints : 1; s.volume = knob; return s; }
+};
+/// 12.5, without zeros at its end.
+std::string decimal(double v, int most);
+struct Stats {
+    static const int LINES = 13; static const char *const LABELS[LINES], *const NAMES[LINES];
+    static std::string clock(int64_t us);
+    static void values(std::string *v, const Song &s, int64_t t, double fps);
+    /// The box's height: 16 of its pixels a line, and 6.
+    static float high(const Settings &s, float density) { int n = 0; for (int i = 0; i < LINES; i++) n += s.stats >> i & 1; return n == 0 ? 0 : (6 + 16 * n) * s.statPx * density / 15; }
+    static void graphs(Graphs &g, const Settings &s, const Song &song, int64_t time, int w, int h, float density);
+};
+/// The speed sliders' scales, as the original's: 0 to 1000.
+struct Speeds { static double speed(int p); static int toSlider(double d); static double note(int p); static int noteSlider(double d); };

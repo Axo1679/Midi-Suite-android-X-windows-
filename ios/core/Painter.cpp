@@ -1,0 +1,120 @@
+#include "Painter.h"
+#ifdef __APPLE__
+#include <OpenGLES/ES2/gl.h>
+#include <OpenGLES/ES2/glext.h>
+#else
+#include <GLES2/gl2.h>
+#endif
+
+static const int BATCH = 8192;
+enum { POS, COL, UV };      // (the attributes' places in every program)
+unsigned Painter::program(const char *vertex, const char *fragment) {
+    const GLuint p = glCreateProgram();
+    for (int i = 0; i < 2; i++) {
+        const GLuint s = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER); const char *t = i ? fragment : vertex; glShaderSource(s, 1, &t, nullptr); glCompileShader(s);
+        GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok); if (!ok) { char b[1024] = {}; glGetShaderInfoLog(s, 1023, nullptr, b); fprintf(stderr, "shader: %s\n", b); }
+        glAttachShader(p, s); glDeleteShader(s);
+    }
+    glBindAttribLocation(p, POS, "p"); glBindAttribLocation(p, COL, "c"); glBindAttribLocation(p, UV, "u"); glLinkProgram(p); programs.push_back(p); return p;
+}
+static void smooth() {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+Painter::Painter(const u8 *aura, Graphs::Ruler r) : graphs(std::move(r)), idx(BATCH * 6), uv(BATCH * 8) {
+    for (int i = 0; i < BATCH; i++) { const int v = i * 4, o[] = { 0, 1, 2, 0, 2, 3 }; for (int k = 0; k < 6; k++) idx[i * 6 + k] = (uint16_t)(v + o[k]); const float t[] = { 0, 0, 1, 0, 1, 1, 0, 1 }; memcpy(&uv[i * 8], t, sizeof t); }
+    prog = program("attribute vec2 p; attribute vec4 c; uniform vec2 s; varying mediump vec4 v; void main() { v = c; gl_Position = vec4(p.x * s.x - 1.0, 1.0 - p.y * s.y, 0.0, 1.0); }", "precision mediump float; varying mediump vec4 v; void main() { gl_FragColor = v; }");
+    solid = program("attribute vec3 p; attribute vec4 c; uniform mat4 m; varying mediump vec4 v; void main() { v = c; gl_Position = m * vec4(p, 1.0); }", "precision mediump float; varying mediump vec4 v; void main() { gl_FragColor = v; }");
+    lit = program("attribute vec3 p; attribute vec4 c; attribute vec2 u; uniform mat4 m; varying mediump vec4 v; varying mediump vec2 t; void main() { v = c; t = u; gl_Position = m * vec4(p, 1.0); }",
+        "precision mediump float; varying mediump vec4 v; varying mediump vec2 t; uniform sampler2D ring; uniform float strength; void main() { gl_FragColor = vec4(min(v.rgb * strength, 1.0), min(strength * texture2D(ring, t).a, 1.0)); }");
+    glGenTextures(1, &ring); glBindTexture(GL_TEXTURE_2D, ring); smooth(); glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, 64, 64, 0, GL_ALPHA, GL_UNSIGNED_BYTE, aura);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_DITHER);
+}
+Painter::~Painter() { big.free(); glDeleteTextures(1, &ring); for (unsigned p : programs) glDeleteProgram(p); }
+
+void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa) {
+    int n = 1;
+    if (song) for (n = std::max(1, std::min(+MOST, ssaa)); n > 1; n--) {
+        if (w == limW && h == limH && n > lim) continue;
+        if (big.w != w * n || big.h != h * n) { big.free(); big.make(w * n, h * n); }
+        if (big.id) break;
+        limW = w; limH = h; lim = n - 1;        // (for this size, more than lim does not work)
+    }
+    if (n == 1) big.free();
+    used = n; glBindFramebuffer(GL_FRAMEBUFFER, n > 1 ? big.id : target); glViewport(0, 0, w * n, h * n); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    if (song) {
+        if (set.trail.on && t) trail(*t, set, w, h, time);      // (what is too small to be seen is left out by the size it is shown at)
+        else if (s) { s->build(q, set.view, w * n, h * n, n, time); quads(w * n, h * n); }
+    }
+    if (n > 1) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); mean(n); }
+    if (song && set.graphs.on) { Stats::graphs(graphs, set, *song, time, w, h, density); plots(w, h); }
+}
+static void draw(int parts, const float *p, const uint32_t *c) {
+    glEnableVertexAttribArray(POS); glEnableVertexAttribArray(COL); glVertexAttribPointer(POS, parts, GL_FLOAT, GL_FALSE, 0, p); glVertexAttribPointer(COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, c);
+}
+void Painter::quads(int w, int h) {
+    glUseProgram(prog); glUniform2f(glGetUniformLocation(prog, "s"), 2.f / w, 2.f / h);
+    for (int at = 0; at < q.n; at += BATCH) { const int n = std::min(BATCH, q.n - at); draw(2, &q.xy[at * 8], &q.abgr[at * 4]); glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, idx.data()); }
+    glDisableVertexAttribArray(POS); glDisableVertexAttribArray(COL);
+}
+/// The graphs, see-through, over the picture.
+void Painter::plots(int w, int h) {
+    const int all = (int)graphs.argb.size(); if (!all) return;
+    xy.resize(all * 8); col.resize(all * 4);
+    for (int i = 0; i < all; i++) {
+        const float *r = &graphs.rect[i * 4], a = r[0], b = r[1], c = a + r[2], d = b + r[3], p[] = { a, b, c, b, c, d, a, d }; memcpy(&xy[i * 8], p, sizeof p);
+        const uint32_t k = graphs.argb[i]; for (int j = 0; j < 4; j++) col[i * 4 + j] = (k & 0xFF00FF00u) | (k & 255) << 16 | (k >> 16 & 255);
+    }
+    glUseProgram(prog); glUniform2f(glGetUniformLocation(prog, "s"), 2.f / w, 2.f / h); glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
+    for (int at = 0; at < all; at += BATCH) { const int n = std::min(BATCH, all - at); draw(2, &xy[at * 8], &col[at * 4]); glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, idx.data()); }
+    glDisableVertexAttribArray(POS); glDisableVertexAttribArray(COL); glDisable(GL_BLEND);
+}
+
+// ------------------------------------------------------------------ pictures off the screen
+
+bool Painter::Buf::make(int W, int H) {
+    GLint most = 0, m2 = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &most); glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &m2); if (W > std::min(most, m2) || H > std::min(most, m2)) return false;
+    while (glGetError() != GL_NO_ERROR) { /* an old one */ }
+    w = W; h = H; glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture); smooth(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glGenRenderbuffers(1, &depth); glGenFramebuffers(1, &id); glBindFramebuffer(GL_FRAMEBUFFER, id); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    for (GLenum d : { (GLenum)0x81A6, (GLenum)GL_DEPTH_COMPONENT16 }) {      // (24 bits, or the 16 that every chip has)
+        glBindRenderbuffer(GL_RENDERBUFFER, depth); glRenderbufferStorage(GL_RENDERBUFFER, d, w, h); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
+    }
+    free(); return false;
+}
+void Painter::Buf::free() { if (id) { glDeleteFramebuffers(1, &id); glDeleteRenderbuffers(1, &depth); glDeleteTextures(1, &texture); } id = 0; w = h = 0; }
+/// Each pixel the mean of the n x n of big it covers. (between two pixels the chip itself gives their mean)
+void Painter::mean(int n) {
+    if (!boxes[n]) {
+        std::string b = "precision highp float; varying highp vec2 t; uniform sampler2D box; uniform vec2 one; void main() { vec3 c = vec3(0.0);"; const int taps = n % 2 == 0 ? n / 2 : n; const double step = (double)n / taps; char s[120];
+        for (int y = 0; y < taps; y++) for (int x = 0; x < taps; x++) { snprintf(s, sizeof s, " c += texture2D(box, t + one * vec2(%.1f, %.1f)).rgb;", (x + 0.5) * step - n / 2.0, (y + 0.5) * step - n / 2.0); b += s; }
+        b += " gl_FragColor = vec4(c / " + std::to_string(taps * taps) + ".0, 1.0); }"; boxes[n] = program("attribute vec2 p; attribute vec2 u; varying highp vec2 t; void main() { t = u; gl_Position = vec4(p, 0.0, 1.0); }", b.c_str());
+    }
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, big.texture); glUseProgram(boxes[n]); glUniform2f(glGetUniformLocation(boxes[n], "one"), 1.f / big.w, 1.f / big.h); static const float p[] = { -1, -1, 1, -1, 1, 1, -1, 1 };
+    glEnableVertexAttribArray(POS); glEnableVertexAttribArray(UV); glVertexAttribPointer(POS, 2, GL_FLOAT, GL_FALSE, 0, p); glVertexAttribPointer(UV, 2, GL_FLOAT, GL_FALSE, 0, uv.data());
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, idx.data()); glDisableVertexAttribArray(POS); glDisableVertexAttribArray(UV);
+}
+
+// ------------------------------------------------------------------ the 3D view
+
+void Painter::trail(Trail &t, const Settings &set, int w, int h, int64_t time) {
+    t.build(set.trail, set.view, w, h, time); const float strength = (float)set.trail.auraStrength;
+    glDepthMask(GL_TRUE); glClear(GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS);       // (the notes in their order; the keyboard by depth)
+    for (const Mesh &m : t.notes) mesh(m, t.camera, 0);
+    if (t.auraFirst) glow(t, strength);
+    glDepthFunc(GL_LESS); mesh(t.keys, t.camera, 0);
+    if (!t.auraFirst) { glDepthFunc(GL_ALWAYS); glow(t, strength); }
+    glDisable(GL_DEPTH_TEST);
+}
+void Painter::glow(Trail &t, float strength) {
+    if (!t.aura.n) return;
+    glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE); glDepthMask(GL_FALSE); mesh(t.aura, t.camera, std::max(0.01f, strength)); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+}
+void Painter::mesh(const Mesh &m, const float *camera, float strength) {
+    if (!m.n) return;
+    const bool glows = strength > 0; const GLuint p = glows ? lit : solid; glUseProgram(p); glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, GL_FALSE, camera);
+    if (glows) { glUniform1f(glGetUniformLocation(p, "strength"), strength); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, ring); glEnableVertexAttribArray(UV); glVertexAttribPointer(UV, 2, GL_FLOAT, GL_FALSE, 0, uv.data()); }
+    for (int at = 0; at < m.n; at += BATCH) { const int n = std::min(BATCH, m.n - at); draw(3, &m.xyz[at * 12], &m.abgr[at * 4]); glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, idx.data()); }
+    glDisableVertexAttribArray(POS); glDisableVertexAttribArray(COL); if (glows) glDisableVertexAttribArray(UV);
+}

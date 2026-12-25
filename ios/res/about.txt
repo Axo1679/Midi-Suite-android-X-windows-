@@ -1,0 +1,29 @@
+MIDI Suite 1.0 for iPad and iPhone
+
+The Player of MIDI Suite, a port of:
+
+PFAviz++ 0.14.0. Its note, keyboard and measure line drawing, colours and note speeds are ported from its source.
+MIDITrail++ (the 3D view), a renderer plugin for Zenith. Its camera, notes, keyboard and glow, and the glow's picture, are ported from its source, which came without a licence file.
+The settings on the Synthesizer page follow OmniMIDI's configurator. None of OmniMIDI's code or libraries are in this app: its synthesizer was written for it. This is not an official OmniMIDI release.
+
+BASS and BASSMIDI are not used.
+
+
+PFAviz++ - MIT License
+Copyright (c) 2026 flopp
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+PFAviz++ is based on Piano From Above by Brian Pantano (2010), whose drawing it reproduces.
+
+
+TimGM6mb.sf2 (the built-in soundfont)
+Copyright 2004 Tim Brechbill, 2010 David Bolton. Free software under the GNU General Public License, version 2: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html. It comes without any warranty. The file is included unchanged, as a separate work.
+
+
+Demo song
+Godowsky - Study of Chopin Etude Op. 10, No. 1, by Bernd Krueger (http://www.piano-midi.de), licensed under CC BY-SA 3.0 DE: https://creativecommons.org/licenses/by-sa/3.0/de/deed.en

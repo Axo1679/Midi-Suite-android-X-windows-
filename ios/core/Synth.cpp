@@ -1,0 +1,438 @@
+#include "Synth.h"
+#include <cfloat>
+
+// ------------------------------------------------------------------ unit conversions and interpolation kernels
+
+namespace {
+struct Tables {
+    float CONCAVE[128], CONVEX[128], CB[1441], CENT[1200]; std::vector<float> SINC[65]; std::mutex m; std::atomic<bool> have[65];
+    Tables() {
+        for (auto &h : have) h = false;
+        for (int i = 0; i < 128; i++) { const double x = i == 127 ? 1 : std::min(1.0, -20.0 / 96 * 2 * std::log10((127 - i) / 127.0)); CONCAVE[i] = (float)x; CONVEX[127 - i] = (float)(1 - x); }
+        for (int i = 0; i < 1441; i++) CB[i] = (float)std::pow(10, -i / 200.0);
+        for (int i = 0; i < 1200; i++) CENT[i] = (float)std::pow(2, i / 1200.0);
+    }
+    static double i0(double x) { double s = 1, t = 1; for (int k = 1; k < 40; k++) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; }
+    /// 257 rows of n taps, Kaiser windowed, each summing to 1.
+    const float *sinc(int n) {
+        if (have[n].load(std::memory_order_acquire)) return SINC[n].data();
+        std::lock_guard<std::mutex> l(m); if (have[n]) return SINC[n].data();
+        std::vector<float> t(257 * n); const double beta = n == 8 ? 6 : 8, b0 = i0(beta); std::vector<double> w(n);
+        for (int p = 0; p <= 256; p++) {
+            double sum = 0;
+            for (int k = 0; k < n; k++) {
+                const double d = (double)p / 256 - (k - n / 2 + 1), r = d / (n / 2), win = std::fabs(r) >= 1 ? 0 : i0(beta * std::sqrt(1 - r * r)) / b0;
+                sum += w[k] = (std::fabs(d) < 1e-9 ? 1 : std::sin(M_PI * d) / (M_PI * d)) * win;
+            }
+            for (int k = 0; k < n; k++) t[p * n + k] = (float)(w[k] / sum);
+        }
+        SINC[n] = std::move(t); have[n].store(true, std::memory_order_release); return SINC[n].data();
+    }
+} T;
+/// Centibels of attenuation to a gain.
+inline float gain(float cb) {
+    if (cb <= 0) return cb < -1 ? (float)std::pow(10.0, (double)(-cb / 200)) : 1;
+    if (cb >= 1440) return 0;
+    const int i = (int)cb; const float f = cb - i; return T.CB[i] + (T.CB[i + 1] - T.CB[i]) * f;
+}
+/// 2^(cents/1200)
+inline float ratio(float cents) {
+    const int c = (int)std::floor((double)std::max(-1e8f, std::min(1e8f, cents))), o = c >= 0 ? c / 1200 : -((1199 - c) / 1200), r = c - o * 1200;
+    const float a = T.CENT[r], b = r == 1199 ? 2 : T.CENT[r + 1], v = a + (b - a) * (cents - c);
+    return o >= -30 && o <= 30 ? v * (o >= 0 ? (float)(1 << o) : 1.f / (1 << -o)) : o < 0 ? 0 : 1e9f;
+}
+inline float seconds(float tc) { return tc <= -12000 ? 0 : ratio(tc); }
+inline float clip(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
+inline float triangle(float p) { return p < 0.25f ? 4 * p : p < 0.75f ? 2 - 4 * p : 4 * p - 4; }
+const int BLOCK = 64;
+const int64_t NEVER = INT64_MAX;
+
+struct Channel {
+    int cc[128], keyPressure[128], program = 0, bank = 0, lsb = 0, bend = 8192, pressure = 0, changes = 0, rpnM = 127, rpnL = 127, dataM = 0, dataL = 0;
+    float bendRange = 2, tune = 0, fine = 0, coarse = 0; bool drum = false, stale = true; int index = 0; FontList::Hit hit;
+    void reset(bool all) {
+        changes++; memset(keyPressure, 0, sizeof keyPressure);
+        cc[1] = 0; cc[11] = 127; cc[64] = cc[65] = cc[66] = cc[67] = 0; bend = 8192; pressure = 0; rpnM = rpnL = 127;
+        if (!all) return;
+        memset(cc, 0, sizeof cc); cc[7] = 100; cc[10] = 64; cc[11] = 127; cc[91] = 40; for (int i = 70; i < 80; i++) cc[i] = 64;
+        program = bank = lsb = 0; bendRange = 2; tune = fine = coarse = 0; drum = index == 9; stale = true;
+    }
+};
+
+// ------------------------------------------------------------------ one sounding sample
+
+struct Voice {
+    enum { DELAY, ATTACK, HOLD, DECAY, SUSTAIN, RELEASE, DONE };
+    const SoundBank::Region *region = nullptr; Channel *ch = nullptr; int key, note, vel, exclusive; int64_t serial; bool held, sustained, killed; int64_t offAt = NEVER; int delay = 0; float level; int modGen;
+    Audio16 audio; int64_t frames, pos, loopStart, loopEnd, end; bool looping, loopUntilRelease; float g[GENS], basePitch, bendMod, gl, gr, rev, cho; bool first;
+    int vs, ms; float vt, mt, vAtt, mVal, vRel, mRel, killGain, modPhase, vibPhase, time, z1, z2;
+    float wasCents, wasPan, panL, panR, wasFc, wasQ, b0, b1, a1, a2; int64_t wasInc; bool filterOn;
+
+    bool start(SoundBank &bank, const SoundBank::Region &r, Channel &c, int k, int v, const SynthSettings &set) {
+        audio = bank.audio(*r.sample); if (!audio.d) return false;
+        const SoundBank::Sample &s = *r.sample; region = &r; ch = &c; note = k;
+        key = r.gen[KEYNUM] >= 0 && r.gen[KEYNUM] < 128 ? r.gen[KEYNUM] : k; vel = r.gen[VELOCITY] >= 0 && r.gen[VELOCITY] < 128 ? r.gen[VELOCITY] : v; exclusive = r.gen[EXCLUSIVE];
+        const int64_t n = frames = s.frames; auto in = [n](int64_t x) { return x < 0 ? 0 : x > n ? n : x; };
+        const int64_t a = in(r.gen[START] + 32768LL * r.gen[START_COARSE]), e = in(n + r.gen[END] + 32768LL * r.gen[END_COARSE]);
+        const int64_t ls = in(s.loopStart + r.gen[LOOP_START] + 32768LL * r.gen[LOOP_START_COARSE]), le = in(s.loopEnd + r.gen[LOOP_END] + 32768LL * r.gen[LOOP_END_COARSE]);
+        const int mode = r.gen[MODES] & 3; looping = (mode == 1 || mode == 3) && le - ls > 1; loopUntilRelease = mode == 3;
+        pos = a << 32; end = e << 32; loopStart = ls << 32; loopEnd = le << 32;
+        const int root = r.gen[ROOT_KEY] >= 0 && r.gen[ROOT_KEY] < 128 ? r.gen[ROOT_KEY] : s.pitch < 128 ? s.pitch : 60;
+        basePitch = (key - root) * r.gen[SCALE_TUNE] + s.correction + (float)(1200 * std::log(std::max<int64_t>(1, s.rate) / (double)set.rate) / std::log(2.0));
+        vs = ms = DELAY; vt = mt = time = modPhase = vibPhase = 0; vAtt = 0; mVal = 0; killed = false; killGain = 1; held = true; sustained = false; offAt = NEVER;
+        z1 = z2 = 0; filterOn = false; wasCents = wasPan = wasFc = NAN; first = true; level = 1; modulate(set); return true;
+    }
+    float source(int src) const {
+        if (src == 0) return 1;
+        const int i = src & 127; int v;
+        if (src & 0x80) v = ch->cc[i];
+        else switch (i) {
+            case 0: return 1;
+            case 2: v = vel; break;
+            case 3: v = key; break;
+            case 10: v = ch->keyPressure[key & 127]; break;
+            case 13: v = ch->pressure; break;
+            case 14: v = ch->bend >> 7; break;
+            case 16: v = std::min(127, (int)ch->bendRange); break;
+            default: return 0;
+        }
+        const bool neg = src & 0x100, bi = src & 0x200; const int type = src >> 10;
+        if (neg) v = 127 - v;
+        if (!bi) return type == 0 ? v / 128.f : type == 1 ? T.CONCAVE[v] : type == 2 ? T.CONVEX[v] : v >= 64 ? 1 : 0;
+        if (type == 0) return neg ? (v - 63) / 64.f : (v - 64) / 64.f;
+        const int m = v - 64; if (type == 3) return m >= 0 ? 1 : -1;
+        const float *t = type == 1 ? T.CONCAVE : T.CONVEX; return m >= 0 ? t[std::min(127, m * 2)] : -t[std::min(127, -m * 2)];
+    }
+    /// The generators with every modulator at its present value.
+    void modulate(const SynthSettings &set) {
+        for (int i = 0; i < GENS; i++) g[i] = (float)region->gen[i];
+        bendMod = 0;
+        for (const Mod &m : region->mods) {
+            float v = source(m.src); if (v == 0) continue;
+            if (m.amtSrc != 0) v *= source(m.amtSrc);
+            v *= m.amount; if (m.trans == 2) v = std::fabs(v);
+            if (m.dest == 0x3B) bendMod += v; else g[m.dest] += v;
+        }
+        if (!set.noGenLimits) {
+            g[FC] = clip(g[FC], 1500, 13500); g[Q] = clip(g[Q], 0, 960); g[REVERB] = clip(g[REVERB], 0, 1000); g[CHORUS] = clip(g[CHORUS], 0, 1000);
+            g[VIBLFO_FREQ] = clip(g[VIBLFO_FREQ], -16000, 4500); g[MODLFO_FREQ] = clip(g[MODLFO_FREQ], -16000, 4500);
+        }
+        g[PAN] = clip(g[PAN], -500, 500); g[ATTENUATION] = clip(g[ATTENUATION], 0, 1440); modGen = ch->changes;
+    }
+    void release() {
+        held = sustained = false; if (vs >= RELEASE) return;
+        if (vs == ATTACK || vs == DELAY) { const float a = vs == DELAY ? 0 : vAtt; vAtt = a <= 0.0001f ? 1000 : (float)(-200 * std::log10((double)a)); }     // (from the attack's gain to the decibels it is at)
+        vRel = vAtt; vs = RELEASE; vt = 0; mRel = mVal; ms = RELEASE; mt = 0; if (loopUntilRelease) looping = false;
+    }
+    void kill(bool now) { killed = true; if (now) killGain = 0; }
+    bool releasing() const { return vs >= RELEASE; }
+
+    /// The volume envelope's gain after dt more seconds.
+    float volume(float dt, const SynthSettings &set) {
+        vt += dt;
+        while (true) switch (vs) {
+            case DELAY: { const float d = seconds(g[VE_DELAY]); if (vt < d) return 0; vt -= d; vs = ATTACK; break; }
+            case ATTACK: { const float d = seconds(g[VE_ATTACK]); if (vt < d) return vAtt = vt / d; vt -= d; vs = HOLD; vAtt = 0; break; }
+            case HOLD: { const float d = seconds(g[VE_HOLD] + (60 - key) * g[KEY_VE_HOLD]); if (vt < d) { vAtt = 0; return 1; } vt -= d; vs = DECAY; break; }
+            case DECAY: {
+                const float d = seconds(g[VE_DECAY] + (60 - key) * g[KEY_VE_DECAY]), sus = clip(g[VE_SUSTAIN], 0, 1440);
+                if (set.linDecVol) {
+                    const float gs = gain(sus), t = d * std::min(1.f, sus / 1000);
+                    if (vt < t) { const float a = 1 + (gs - 1) * vt / t; vAtt = (float)(-200 * std::log10(std::max(1e-7, (double)a))); return a; }
+                } else if (d > 0 && (vAtt = 1000 * vt / d) < sus) return gain(vAtt);
+                vAtt = sus; vs = SUSTAIN; break;
+            }
+            case SUSTAIN: vAtt = clip(g[VE_SUSTAIN], 0, 1440); if (vAtt >= 1000) { vs = DONE; return 0; } return gain(vAtt);
+            case RELEASE: {
+                const float d = std::max(0.001f, seconds(g[VE_RELEASE]));
+                if (set.linDecVol) { const float t = d * std::max(0.01f, 1 - vRel / 1000); if (vt < t) return gain(vRel) * (1 - vt / t); vs = DONE; return 0; }
+                vAtt = vRel + 1000 * vt / d; if (vAtt >= 1000) { vs = DONE; return 0; } return gain(vAtt);
+            }
+            default: return 0;
+        }
+    }
+    float modulation(float dt, const SynthSettings &set) {
+        mt += dt;
+        while (true) switch (ms) {
+            case DELAY: { const float d = seconds(g[ME_DELAY]); if (mt < d) return mVal = 0; mt -= d; ms = ATTACK; break; }
+            case ATTACK: { const float d = seconds(g[ME_ATTACK]); if (mt < d) { const float x = mt / d; return mVal = set.linAttMod ? x : T.CONVEX[(int)(x * 127)]; } mt -= d; ms = HOLD; break; }
+            case HOLD: { const float d = seconds(g[ME_HOLD] + (60 - key) * g[KEY_ME_HOLD]); if (mt < d) return mVal = 1; mt -= d; ms = DECAY; break; }
+            case DECAY: { const float d = seconds(g[ME_DECAY] + (60 - key) * g[KEY_ME_DECAY]), s = 1 - clip(g[ME_SUSTAIN], 0, 1000) / 1000; if (d > 0 && (mVal = 1 - mt / d) > s) return mVal; ms = SUSTAIN; break; }
+            case SUSTAIN: return mVal = 1 - clip(g[ME_SUSTAIN], 0, 1000) / 1000;
+            default: { const float d = seconds(g[ME_RELEASE]); return mVal = d > 0 ? std::max(0.f, mRel - mt / d) : 0; }
+        }
+    }
+    /// The sample at index i; silence past either end.
+    float point(int64_t i) const { return i >= 0 && i < frames ? audio.d[i] : 0; }
+
+    /// Adds BLOCK frames. False once the voice has ended.
+    bool render(float *l, float *r, float *rv, float *cv, const SynthSettings &set) {
+        float tmp[BLOCK]; const float dt = (float)(BLOCK - delay) / set.rate;
+        if (modGen != ch->changes) modulate(set);
+        float modLfo = 0, vibLfo = 0; time += dt;
+        if ((g[MODLFO_PITCH] != 0 || g[MODLFO_FC] != 0 || g[MODLFO_VOL] != 0) && time > seconds(g[MODLFO_DELAY])) { modPhase += dt * 8.176f * ratio(g[MODLFO_FREQ]); modPhase -= (int)modPhase; modLfo = triangle(modPhase); }
+        if (g[VIBLFO_PITCH] != 0 && time > seconds(g[VIBLFO_DELAY])) { vibPhase += dt * 8.176f * ratio(g[VIBLFO_FREQ]); vibPhase -= (int)vibPhase; vibLfo = triangle(vibPhase); }
+        const float me = g[MODENV_PITCH] != 0 || g[MODENV_FC] != 0 ? modulation(dt, set) : 0, env = volume(dt, set);
+        const float cents = basePitch + g[COARSE_TUNE] * 100 + g[FINE_TUNE] + ch->tune + (ch->bend - 8192) / 8192.f * ch->bendRange * 100 + bendMod
+            + modLfo * g[MODLFO_PITCH] + vibLfo * g[VIBLFO_PITCH] + me * g[MODENV_PITCH] + (ch->drum ? 0 : (float)(set.transpose * 100 + set.cents));
+        if (cents != wasCents) { wasCents = cents; wasInc = std::max<int64_t>(1, (int64_t)(ratio(cents) * 4294967296.0)); }
+        const int64_t inc = wasInc;
+        float gn = env * gain(g[ATTENUATION] + (modLfo != 0 ? modLfo * -g[MODLFO_VOL] : 0));
+        if (killed) { if (killGain <= 0) return false; killGain = std::max(0.f, killGain - dt / 0.006f); gn *= killGain; }
+        level = gn; float ngl, ngr;
+        if (set.mono) ngl = ngr = gn * 0.7071f;
+        else {
+            if (g[PAN] != wasPan) { wasPan = g[PAN]; const double p = (wasPan + 500) / 1000 * (M_PI / 2); panL = (float)std::cos(p); panR = (float)std::sin(p); }
+            ngl = gn * panL; ngr = gn * panR;
+        }
+        const float nrev = set.effects ? gn * g[REVERB] / 1000 : 0, ncho = set.effects ? gn * g[CHORUS] / 1000 : 0;
+        if (first) { first = false; if (!set.rampIn) { gl = ngl; gr = ngr; rev = nrev; cho = ncho; } else gl = gr = rev = cho = 0; }
+        const int n0 = delay; delay = 0;
+        // --- the sample
+        int n = n0; int64_t p = pos; const int pts = set.points; bool alive = true; const float *sinc = pts > 1 ? T.sinc(pts) : nullptr; const int16_t *d = audio.d;
+        while (n < BLOCK) {
+            const int64_t stop = looping ? loopEnd : end;
+            if (p >= stop) { if (!looping) { alive = false; break; } p = loopStart + (p - loopStart) % (loopEnd - loopStart); }
+            const int k = (int)std::min<int64_t>(BLOCK - n, (stop - p + inc - 1) / inc), e = n + k, h = sinc ? pts / 2 - 1 : 0;
+            const bool inside = (p >> 32) - h >= 0 && ((p + inc * (k - 1)) >> 32) - h + (sinc ? pts : 2) <= frames;
+            if (!sinc) for (; n < e; n++, p += inc) {
+                const int64_t i = p >> 32; const float f = (int)((uint64_t)p >> 1 & 0x7FFFFFFF) * 4.656612873e-10f, a = inside ? d[i] : point(i), b = inside ? d[i + 1] : point(i + 1); tmp[n] = a + (b - a) * f;
+            } else for (; n < e; n++, p += inc) {
+                const int64_t i = (p >> 32) - h; const float *w = sinc + ((uint64_t)p >> 24 & 255) * pts; float s = 0;
+                if (inside) for (int j = 0; j < pts; j++) s += w[j] * d[i + j]; else for (int j = 0; j < pts; j++) s += w[j] * point(i + j);
+                tmp[n] = s;
+            }
+        }
+        pos = p; const int m = n;
+        // --- the filter
+        const float fc = g[FC] + modLfo * g[MODLFO_FC] + me * g[MODENV_FC];
+        if (fc < 13400 || g[Q] > 0 || filterOn) {
+            filterOn = true;
+            if (fc != wasFc || g[Q] != wasQ) {
+                wasFc = fc; wasQ = g[Q]; const float hz = std::min(8.176f * ratio(std::min(fc, 13500.f)), set.rate * 0.45f);
+                const double w = 2 * M_PI * std::max(20.f, hz) / set.rate, cs = std::cos(w), q = std::pow(10, (g[Q] / 10 - 3.01) / 20), al = std::sin(w) / (2 * std::max(0.5, q)), a0 = 1 + al;
+                b1 = (float)((1 - cs) / a0 * std::pow(10.0, (double)(-g[Q] / 400))); b0 = b1 / 2; a1 = (float)(-2 * cs / a0); a2 = (float)((1 - al) / a0);     // (the specification's: half the resonance's gain is taken off the whole)
+            }
+            const float c0 = b0, c1 = b1, d1 = a1, d2 = a2; float s1 = z1, s2 = z2;
+            for (int i = n0; i < m; i++) { const float x = tmp[i], y = c0 * x + s1; s1 = c1 * x - d1 * y + s2; s2 = c0 * x - d2 * y; tmp[i] = y; }
+            z1 = std::fabs(s1) < 1e-15f ? 0 : s1; z2 = std::fabs(s2) < 1e-15f ? 0 : s2;
+        }
+        // --- the mix
+        const float inv = 1.f / (BLOCK - n0); float a = gl, b = gr; const float da = (ngl - a) * inv, db = (ngr - b) * inv;
+        for (int i = n0; i < m; i++) { a += da; b += db; l[i] += tmp[i] * a; r[i] += tmp[i] * b; }
+        if (nrev > 0 || rev > 0) { float v = rev; const float dv = (nrev - v) * inv; for (int i = n0; i < m; i++) { v += dv; rv[i] += tmp[i] * v; } }
+        if (ncho > 0 || cho > 0) { float v = cho; const float dv = (ncho - v) * inv; for (int i = n0; i < m; i++) { v += dv; cv[i] += tmp[i] * v; } }
+        gl = ngl; gr = ngr; rev = nrev; cho = ncho;
+        return alive && vs != DONE && !(killed && killGain <= 0) && !(vs == RELEASE && level < 1e-5f);
+    }
+};
+}
+
+// ------------------------------------------------------------------ one of the synth's parts: it plays the keys that fall to it
+
+struct SynthPart {
+    Channel ch[16]; std::vector<Voice *> active, pool; std::vector<std::unique_ptr<Voice>> all; int sounding = 0, limit, mode = -1; int64_t serial = 0, clock = 0; const int index, of;
+    std::shared_ptr<FontList> fonts; std::vector<std::shared_ptr<FontList>> older;      // (older: voices may still play from them)
+    float l[Synth::MAX_FRAMES], r[Synth::MAX_FRAMES], rv[Synth::MAX_FRAMES], cv[Synth::MAX_FRAMES];
+
+    SynthPart(int index, int of, int limit) : limit(limit), index(index), of(of) { for (int i = 0; i < 16; i++) { ch[i].index = i; ch[i].reset(true); } }
+    void change(const std::shared_ptr<FontList> &f) { if (fonts) older.push_back(fonts); fonts = f; for (Channel &c : ch) c.stale = true; }
+    void render(const int *at, const int *msg, int n, int frames, const SynthSettings &set) {
+        for (float *b : { l, r, rv, cv }) memset(b, 0, frames * sizeof(float));
+        int e = 0;
+        for (int o = 0; o < frames; o += BLOCK) {
+            while (e < n && at[e] < o + BLOCK) { event(msg[e], std::max(0, at[e] - o), set); e++; }
+            for (size_t i = 0; i < active.size(); ) {
+                Voice &v = *active[i];
+                if (clock >= v.offAt && !v.releasing()) let(v);
+                if (v.render(l + o, r + o, rv + o, cv + o, set)) { i++; continue; }
+                if (!v.killed) sounding--;
+                v.audio.own.reset(); pool.push_back(&v); active[i] = active.back(); active.pop_back();
+            }
+            clock += BLOCK;
+        }
+        if (active.empty()) older.clear();
+    }
+    void let(Voice &v) { if (v.ch->cc[64] >= 64) { v.held = false; v.sustained = true; v.offAt = NEVER; } else v.release(); }
+    void event(int m, int delay, const SynthSettings &set) {
+        if (m == Synth::RESET_GM || m == Synth::RESET_GS || m == Synth::RESET_XG) { if (set.keepMode && mode == m) return; mode = m; for (Channel &c : ch) c.reset(true); silence(false); return; }
+        const int a = m >> 8 & 0x7F, b = m >> 16 & 0x7F; Channel &c = ch[m & 15];
+        switch (m & 0xF0) {
+            case 0x90: if (b > 0) { on(c, a, b, delay, set); break; }     // (velocity 0: a note-off)
+                // fall through
+            case 0x80: if (a % of == index) off(c, a, set); break;
+            case 0xA0: c.keyPressure[a] = b; c.changes++; break;
+            case 0xB0: control(c, a, b); break;
+            case 0xC0: c.program = a; c.stale = true; break;
+            case 0xD0: if (c.pressure != a) { c.pressure = a; c.changes++; } break;
+            case 0xE0: c.bend = b << 7 | a; break;
+            default: break;
+        }
+    }
+    void on(Channel &c, int key, int vel, int delay, const SynthSettings &set) {
+        if (!fonts) return;
+        if (c.stale) {
+            const bool x = mode == Synth::RESET_XG, xg = x || fonts->xgDrums(), drum = c.drum || (xg && (c.bank == 127 || c.bank == 126 || c.bank == 120));
+            c.hit = drum ? fonts->find(128, 0, c.program, true) : fonts->find(x ? c.lsb : c.bank, x ? 0 : c.lsb, c.program, false); c.stale = false;
+        }
+        if (!c.hit.preset) return;
+        const auto &regs = c.hit.bank->regions(*c.hit.preset); const bool mine = key % of == index;
+        if (!mine && !c.hit.preset->exclusive) return;
+        const int64_t id = ++serial;
+        for (const auto &q : regs) {
+            if (key < q.loKey || key > q.hiKey || vel < q.loVel || vel > q.hiVel) continue;
+            const int x = q.gen[EXCLUSIVE];
+            if (x != 0) for (Voice *v : active) if (v->ch == &c && v->exclusive == x && v->serial != id && !v->killed) cut(*v, false);
+            if (!mine) continue;
+            if (sounding >= limit) steal(set);
+            if (pool.empty()) { all.emplace_back(new Voice); pool.push_back(all.back().get()); }
+            Voice &v = *pool.back(); if (!v.start(*c.hit.bank, q, c, key, vel, set)) continue;
+            pool.pop_back(); v.serial = id; v.delay = delay; if (set.overrideLength) v.offAt = clock + (int64_t)(set.length * set.rate);
+            active.push_back(&v); sounding++;
+        }
+    }
+    void cut(Voice &v, bool now) { if (!v.killed) { v.kill(now); sounding--; } }
+    /// Makes room: the quietest voice that is let go, or else the quietest of all; never the newest note's.
+    void steal(const SynthSettings &set) {
+        while (sounding >= limit) {
+            Voice *w = nullptr; float best = FLT_MAX;
+            for (Voice *v : active) {
+                if (v->killed || v->serial == serial) continue;
+                if (v->releasing() && v->level < 0.0005f) { cut(*v, true); continue; }      // (too quiet to miss)
+                const float s = v->level + (v->releasing() ? 0 : 0.05f) + (serial - v->serial < 8 ? 0.5f : 0); if (s < best) { best = s; w = v; }
+            }
+            if (!w || sounding < limit) return;
+            cut(*w, set.noFade || (int)active.size() > limit * 2 + 64);
+        }
+    }
+    void setLimit(int n, const SynthSettings &set) { limit = std::max(1, n); if (sounding > limit) steal(set); }
+    void off(Channel &c, int key, const SynthSettings &set) {
+        if (set.overrideLength) return;
+        int64_t oldest = NEVER;
+        if (set.oldestOff) for (Voice *v : active) if (v->ch == &c && v->held && v->note == key && v->offAt == NEVER) oldest = std::min(oldest, v->serial);
+        for (Voice *v : active) { if (v->ch != &c || !v->held || v->note != key || v->offAt != NEVER || (set.oldestOff && v->serial != oldest)) continue; if (set.delayOff) v->offAt = clock + (int64_t)(set.offDelay * set.rate); else let(*v); }
+    }
+    void silence(bool now) { for (Voice *v : active) cut(*v, now); }
+    void unsustain(Channel &c) { for (Voice *v : active) if (v->ch == &c && v->sustained) v->release(); }
+    void control(Channel &c, int n, int v) {
+        switch (n) {
+            case 0: c.bank = v; c.cc[0] = v; c.stale = true; return;
+            case 32: c.lsb = v; c.cc[32] = v; c.stale = true; return;
+            case 64: c.cc[64] = v; if (v < 64) unsustain(c); break;
+            case 6: c.dataM = v; c.dataL = 0; rpn(c); return;
+            case 38: c.dataL = v; rpn(c); return;
+            case 98: case 99: c.rpnM = c.rpnL = 127; return;
+            case 100: c.rpnL = v; return;
+            case 101: c.rpnM = v; return;
+            case 120: for (Voice *x : active) if (x->ch == &c) cut(*x, false); return;
+            case 121: c.reset(false); unsustain(c); return;
+            case 123: case 124: case 125: case 126: case 127: for (Voice *x : active) if (x->ch == &c && x->held) let(*x); return;
+            default: break;
+        }
+        if (c.cc[n] != v || n == 64) { c.cc[n] = v; c.changes++; }
+    }
+    static void rpn(Channel &c) {
+        if (c.rpnM != 0) return;
+        if (c.rpnL == 0) c.bendRange = c.dataM + c.dataL / 100.f;
+        else if (c.rpnL == 1) c.fine = ((c.dataM << 7 | c.dataL) - 8192) / 8192.f * 100;
+        else if (c.rpnL == 2) c.coarse = (c.dataM - 64) * 100;
+        c.tune = c.fine + c.coarse;
+    }
+};
+
+// ------------------------------------------------------------------ the shared reverb (Schroeder-Moorer) and chorus, and the limiter
+
+class Effects {
+    std::vector<float> combs[16], alls[8], line; int ci[16] = {}, ai[8] = {}, w = 0; float store[16] = {}, env = 1; double phase = 0; const int rate; bool tail = false;
+    float tap(double p, int len) const { if (p < 0) p += len; const int i = (int)p; const float f = (float)(p - i), a = line[i], b = line[i + 1 == len ? 0 : i + 1]; return a + (b - a) * f; }
+public:
+    explicit Effects(int rate) : rate(rate) {
+        const int COMB[] = { 1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617 }, ALL[] = { 556, 441, 341, 225 };
+        for (int s = 0; s < 2; s++) { for (int i = 0; i < 8; i++) combs[s * 8 + i].assign(std::max(1, (int)((COMB[i] + s * 23LL) * rate / 44100)), 0); for (int i = 0; i < 4; i++) alls[s * 4 + i].assign(std::max(1, (int)((ALL[i] + s * 23LL) * rate / 44100)), 0); }
+        line.assign(std::max(64, rate / 20), 0);
+    }
+    void reverb(const float *in, float *l, float *r, int n, float gain) {
+        float peak = 0; for (int i = 0; i < n; i++) peak = std::max(peak, std::fabs(in[i]));
+        if (peak < 1e-7f && !tail) return;
+        const float fb = 0.84f, damp = 0.2f; float out = 0;
+        for (int s = 0; s < 2; s++) {
+            float *o = s == 0 ? l : r, wet[Synth::MAX_FRAMES] = {};
+            for (int c = s * 8; c < s * 8 + 8; c++) {
+                float *b = combs[c].data(); const int len = (int)combs[c].size(); int k = ci[c]; float st = store[c];
+                for (int i = 0; i < n; i++) { const float y = b[k]; st = y * (1 - damp) + st * damp; b[k] = in[i] * 0.03f + st * fb; if (++k == len) k = 0; wet[i] += y; }
+                ci[c] = k; store[c] = std::fabs(st) < 1e-15f ? 0 : st;
+            }
+            for (int c = s * 4; c < s * 4 + 4; c++) {
+                float *b = alls[c].data(); const int len = (int)alls[c].size(); int k = ai[c];
+                for (int i = 0; i < n; i++) { const float y = b[k], x = wet[i]; b[k] = x + y * 0.5f; wet[i] = y - x; if (++k == len) k = 0; }
+                ai[c] = k;
+            }
+            for (int i = 0; i < n; i++) { o[i] += wet[i] * gain; out = std::max(out, std::fabs(wet[i])); }
+        }
+        tail = out > 1e-6f || peak > 0;
+    }
+    void chorus(const float *in, float *l, float *r, int n, float gain) {
+        const int len = (int)line.size(); const double step = 0.4 / rate, base = 0.012 * rate, depth = 0.004 * rate;
+        for (int i = 0; i < n; i++) {
+            line[w] = in[i]; if ((i & 15) == 0) { phase += step * 16; if (phase >= 1) phase -= 1; }
+            const double s = std::fabs(2 * phase - 1); l[i] += tap(w - base - depth * s, len) * gain; r[i] += tap(w - base - depth * (1 - s), len) * gain; if (++w == len) w = 0;
+        }
+    }
+    /// Turns the whole down at once where it would pass full scale, and back up over about a third of a second.
+    void limit(float *l, float *r, int n) {
+        const int S = 64; const float up = S / (0.35f * rate);
+        for (int o = 0; o < n; o += S) {
+            const int e = std::min(n, o + S); float p = 0; for (int i = o; i < e; i++) p = std::max(p, std::max(std::fabs(l[i]), std::fabs(r[i])));
+            const float want = p > 0.98f ? 0.98f / p : 1, from = env, to = want < from ? want : std::min(want, from + (1 - from) * up + 1e-5f), d = want < from ? 0 : (to - from) / S; float g = want < from ? to : from;
+            for (int i = o; i < e; i++) { g += d; l[i] *= g; r[i] *= g; }
+            env = to;
+        }
+    }
+};
+
+// ------------------------------------------------------------------ the synth
+
+Synth::Synth(const SynthSettings &s, std::shared_ptr<FontList> f) : rate(s.rate), set(s), next(s) {
+    const int n = std::max(1, std::min(s.threads, 16)); limitNow = std::max(n, s.voices);
+    for (int i = 0; i < n; i++) { parts.emplace_back(new SynthPart(i, n, std::max(1, limitNow / n))); parts[i]->fonts = f; }
+    if (n > 1) crew.reset(new Crew(n));
+    fx.reset(new Effects(rate));
+}
+Synth::~Synth() {}
+void Synth::settings(const SynthSettings &s) { std::lock_guard<std::mutex> l(m); next = s; changed = true; }
+void Synth::fonts(std::shared_ptr<FontList> f) { std::lock_guard<std::mutex> l(m); newFonts = std::move(f); changed = true; }
+void Synth::take() {
+    if (!changed) return;
+    std::lock_guard<std::mutex> l(m); changed = false; const int r = set.rate; set = next; set.rate = r;
+    if (newFonts) { for (auto &p : parts) p->change(newFonts); newFonts.reset(); }
+}
+void Synth::silence() { for (auto &p : parts) p->silence(false); }
+void Synth::degrade(double share) {
+    take(); const int want = std::max((int)parts.size() * 4, (int)(set.voices * share));
+    if (want != limitNow) { limitNow = want; for (auto &p : parts) p->setLimit(std::max(1, want / (int)parts.size()), set); }
+}
+/// 0: this note is not to be played (velocity or key range settings).
+static int filter(int m, const SynthSettings &s) {
+    const int st = m & 0xF0; if (s.ignoreAll) return 0; if (st != 0x90 && st != 0x80) return m;
+    const int k = m >> 8 & 0x7F, v = m >> 16 & 0x7F;
+    if (st == 0x90 && v > 0) {
+        if (s.ignoreNotes && v >= std::min(s.ignoreLo, s.ignoreHi) && v <= std::max(s.ignoreLo, s.ignoreHi)) return 0;
+        if (s.limit88 && (m & 15) != 9 && (k < 21 || k > 108)) return 0;
+        if (s.fullVelocity) return (m & 0xFFFF) | 127 << 16;
+    }
+    return m;
+}
+void Synth::render(const int *times, const int *msgs, int n, float *l, float *r, int frames) {
+    const double t0 = ::seconds(); take();
+    if ((int)at_.size() < n) { at_.resize(n * 2); msg_.resize(n * 2); }
+    int c = 0; for (int i = 0; i < n; i++) if (const int x = filter(msgs[i], set)) { at_[c] = times[i]; msg_[c++] = x; }
+    auto job = [&](int i) { parts[i]->render(at_.data(), msg_.data(), c, frames, set); };
+    if (crew) crew->run((int)parts.size(), job); else job(0);
+    int v = parts[0]->sounding; SynthPart &f = *parts[0];
+    for (size_t k = 1; k < parts.size(); k++) { SynthPart &p = *parts[k]; v += p.sounding; for (int i = 0; i < frames; i++) { f.l[i] += p.l[i]; f.r[i] += p.r[i]; f.rv[i] += p.rv[i]; f.cv[i] += p.cv[i]; } }
+    sounding = v;
+    if (set.effects) { fx->chorus(f.cv, f.l, f.r, frames, (float)set.chorus); fx->reverb(f.rv, f.l, f.r, frames, (float)set.reverb); }
+    const float g = (float)(set.volume * 1.5 / 32768); for (int i = 0; i < frames; i++) { l[i] = f.l[i] * g; r[i] = f.r[i] * g; }
+    if (set.limiter) fx->limit(l, r, frames);
+    const double was = load_; load_ = was + ((::seconds() - t0) * rate / frames - was) * 0.1;
+}

@@ -1,0 +1,377 @@
+#import <AVFoundation/AVFoundation.h>
+#import <CoreText/CoreText.h>
+#import <OpenGLES/EAGL.h>
+#import <OpenGLES/EAGLDrawable.h>
+#import <OpenGLES/ES2/gl.h>
+#import <OpenGLES/ES2/glext.h>
+#import <QuartzCore/QuartzCore.h>
+#import "Fonts.h"
+#import "Output.h"
+#import "Screen.h"
+
+void saveSettings(void) { [NSUserDefaults.standardUserDefaults setObject:ns(S.save()) forKey:@"settings"]; }
+static UIFont *letters(CGFloat px) { return [UIFont systemFontOfSize:px]; }
+static CGFloat wide(NSString *s, UIFont *f) { return [s sizeWithAttributes:@{ NSFontAttributeName: f }].width; }
+
+// ------------------------------------------------------------------ the picture
+
+@implementation Picture {
+    EAGLContext *_gl; GLuint _frame, _color, _depth; GLint _w, _h; CADisplayLink *_link; std::unique_ptr<Painter> _painter; std::shared_ptr<Song> _song; std::unique_ptr<Scene> _scene; std::unique_ptr<Trail> _trail; std::function<int64_t()> _clock; Act _after;
+    BOOL _running, _dirty, _away, _sized; int _frames; double _since, _due; int _ease, _slow, _good; int64_t _was;
+}
++ (Class)layerClass { return CAEAGLLayer.class; }
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        CAEAGLLayer *l = (CAEAGLLayer *)self.layer; l.opaque = YES; l.drawableProperties = @{ kEAGLDrawablePropertyRetainedBacking: @NO, kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8 };
+        // (drawn at about a desktop screen's density, so lines and outlines are as thick as there)
+        _scale = MIN(UIScreen.mainScreen.scale, 1.75); self.contentScaleFactor = _scale; self.isAccessibilityElement = YES; self.accessibilityLabel = @"Picture. Double tap for full screen."; self.backgroundColor = UIColor.blackColor;
+        _gl = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2]; [EAGLContext setCurrentContext:_gl];
+        NSData *a = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"aura" ofType:@"raw"]]; std::vector<u8> aura(4096); if (a.length >= 4096) memcpy(aura.data(), a.bytes, 4096);
+        _painter.reset(new Painter(aura.data(), [](const std::string &s, float px) { return (float)wide(ns(s), letters(px)); }));
+        glGenFramebuffers(1, &_frame); glGenRenderbuffers(1, &_color); glGenRenderbuffers(1, &_depth);
+        _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(due)]; const float most = (float)self.screenRate;
+        if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(60, most), most, most); else _link.preferredFramesPerSecond = (NSInteger)most;
+        _link.paused = YES; [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    return self;
+}
+- (int)screenRate { if (@available(iOS 10.3, *)) return (int)UIScreen.mainScreen.maximumFramesPerSecond; return 60; }
+- (void)song:(std::shared_ptr<Song>)s { _trail.reset(); _scene.reset(); _song = s; if (s) { _scene.reset(new Scene(s)); _trail.reset(new Trail(s, _scene.get())); } [self redraw]; }
+- (void)setClock:(std::function<int64_t()>)c { _clock = c; }
+- (void)setAfter:(Act)a { _after = [a copy]; }
+- (const std::vector<Graphs::Text> &)texts { return _painter->graphs.texts; }
+- (void)running:(BOOL)on { _running = on; _since = 0; _due = 0; if (!on) _fps = 0; [self redraw]; }
+- (void)redraw { _dirty = YES; if (!_away) _link.paused = NO; }
+- (void)away:(BOOL)away { _away = away; if (away) { _link.paused = YES; [EAGLContext setCurrentContext:_gl]; glFinish(); } else [self redraw]; }
+- (void)layoutSubviews {
+    [super layoutSubviews]; if (self.bounds.size.width < 1 || self.bounds.size.height < 1) return;
+    if (_sized && _w == (GLint)lround(self.bounds.size.width * _scale) && _h == (GLint)lround(self.bounds.size.height * _scale)) return;
+    [EAGLContext setCurrentContext:_gl]; glBindFramebuffer(GL_FRAMEBUFFER, _frame); glBindRenderbuffer(GL_RENDERBUFFER, _color); [_gl renderbufferStorage:GL_RENDERBUFFER fromDrawable:(CAEAGLLayer *)self.layer];
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, _color); glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &_w); glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &_h);
+    glBindRenderbuffer(GL_RENDERBUFFER, _depth); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_OES, _w, _h); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, _depth);
+    _sized = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE; _dirty = YES; if (!_away) { [self draw]; _link.paused = NO; }
+}
+/// SSAA as set, but less while playing where frames come too late: tried again when that may have changed.
+- (int)smooth {
+    const int want = S.trail.on ? S.ssTrail : S.ssPfa; const int64_t key = ((int64_t)_w << 32) + _h * 100 + want + (S.trail.on ? 10 : 0); if (key != _was) { _was = key; _ease = _slow = _good = 0; }
+    if (!_running) return want;
+    _ease = MIN(_ease, want - 1); return want - _ease;
+}
+/// Twice a second, with the frames that came.
+- (void)judge {
+    const double full = S.fpsMode == Settings::LIMIT ? MIN(S.fpsLimit, 60) : 60;
+    if (_fps < full * 0.85) { _good = 0; if (++_slow >= (_fps < full / 2 ? 2 : 3) && _painter->used > 1) { _ease += _fps < full / 4 ? 2 : 1; _slow = 0; } } else { _slow = 0; if (_ease > 0 && ++_good >= 40) { _ease--; _good = 0; } }
+}
+- (void)due {
+    if (_running && S.fpsMode == Settings::LIMIT) {
+        const double t = _link.timestamp, step = 1.0 / S.fpsLimit; if (_due == 0 || fabs(t - _due) > 2 * step) _due = t;
+        if (t < _due - 0.002) return;
+        _due += step;
+    }
+    [self draw]; if (!_running && !_dirty) _link.paused = YES;
+}
+- (void)draw {
+    if (!_sized || _away) return;
+    _dirty = NO; [EAGLContext setCurrentContext:_gl]; const int64_t t = _song && _clock ? _clock() : 0;
+    try { _painter->frame(_frame, _w, _h, _scene.get(), _trail.get(), _song.get(), t, (float)_scale, S, [self smooth]); } catch (const std::bad_alloc &) { /* (no memory for this one) */ }
+    glBindFramebuffer(GL_FRAMEBUFFER, _frame); const GLenum gone[] = { GL_DEPTH_ATTACHMENT }; glDiscardFramebufferEXT(GL_FRAMEBUFFER, 1, gone); glBindRenderbuffer(GL_RENDERBUFFER, _color); [_gl presentRenderbuffer:GL_RENDERBUFFER];
+    _frames++; const double now = CACurrentMediaTime(); if (_since == 0) { _since = now; _frames = 0; } else if (now - _since > 0.5) { _fps = _frames / (now - _since); _frames = 0; _since = now; if (_running) [self judge]; }
+    if (_after) _after();
+}
+@end
+
+/// The words over the picture: the statistics box, and the graphs'.
+@interface Words : UIView
+@property(nonatomic, copy) void (^draw)(CGSize);
+@end
+@implementation Words
+- (instancetype)initWithFrame:(CGRect)f { if ((self = [super initWithFrame:f])) { self.opaque = NO; self.backgroundColor = UIColor.clearColor; self.userInteractionEnabled = NO; self.contentMode = UIViewContentModeRedraw; } return self; }
+- (void)drawRect:(CGRect)r { if (_draw) _draw(self.bounds.size); }
+@end
+
+@implementation Cover { UIScrollView *_scroll; Column *_in; CGFloat _wide; }
+- (instancetype)initWith:(Column *)c width:(CGFloat)w {
+    if ((self = [super initWithFrame:CGRectZero])) { _in = c; _wide = w; self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.8]; self.accessibilityViewIsModal = YES; _scroll = [UIScrollView new]; c.backgroundColor = look().bg; c.layer.borderWidth = 1; c.layer.borderColor = look().line.CGColor; c.pad = UIEdgeInsetsMake(16, 20, 16, 20); [_scroll addSubview:c]; [self addSubview:_scroll]; }
+    return self;
+}
+- (void)layoutSubviews { [super layoutSubviews]; const CGSize s = self.bounds.size; const CGFloat w = MIN(_wide, s.width - 24), h = [_in sizeThatFits:CGSizeMake(w, CGFLOAT_MAX)].height, see = MIN(h, s.height - 80); _in.frame = CGRectMake(0, 0, w, h); _scroll.contentSize = CGSizeMake(w, h); _scroll.frame = CGRectMake(round((s.width - w) / 2), round((s.height - see) / 2), w, see); }
+@end
+
+/// A toolbar button.
+@interface Icon : UIControl
+@property(nonatomic) BOOL lit;
+- (instancetype)initWith:(int)kind say:(NSString *)say act:(Act)a;
+@end
+@implementation Icon { int _kind; Act _act; }
+- (instancetype)initWith:(int)kind say:(NSString *)say act:(Act)a {
+    if ((self = [super initWithFrame:CGRectZero])) { _kind = kind; _act = [a copy]; self.opaque = NO; self.backgroundColor = UIColor.clearColor; self.contentMode = UIViewContentModeRedraw; self.isAccessibilityElement = YES; self.accessibilityLabel = say; self.accessibilityTraits = UIAccessibilityTraitButton; [self addTarget:self action:@selector(hit) forControlEvents:UIControlEventTouchUpInside]; }
+    return self;
+}
+- (void)hit { _act(); }
+- (BOOL)accessibilityActivate { if (self.enabled) _act(); return YES; }
+- (void)setLit:(BOOL)l { if (l != _lit) { _lit = l; [self setNeedsDisplay]; } }
+- (void)setHighlighted:(BOOL)h { [super setHighlighted:h]; [self setNeedsDisplay]; }
+- (void)setEnabled:(BOOL)e { [super setEnabled:e]; [self setNeedsDisplay]; }
+- (CGSize)sizeThatFits:(CGSize)s { return CGSizeMake(44, 44); }
+- (void)drawRect:(CGRect)r {
+    const CGSize s = self.bounds.size; if (self.highlighted || _lit) { [(self.highlighted ? look().btnDown : look().dark ? rgb(0x3A3A3A) : rgb(0xD0E4F5)) setFill]; UIRectFill(CGRectInset(self.bounds, 3, 3)); }
+    const CGFloat c = s.width / 2, u = 7.5; UIColor *ink = self.enabled ? look().text : look().line; [ink setFill]; [ink setStroke]; UIBezierPath *p = [UIBezierPath new]; p.lineWidth = 1.6;
+    auto box = [](CGFloat a, CGFloat b, CGFloat x, CGFloat y) { UIRectFill(CGRectMake(a, b, x - a, y - b)); }; auto line = [p](std::initializer_list<CGFloat> v) { const CGFloat *a = v.begin(); [p moveToPoint:CGPointMake(a[0], a[1])]; for (size_t i = 2; i < v.size(); i += 2) [p addLineToPoint:CGPointMake(a[i], a[i + 1])]; };
+    switch (_kind) {
+        case 0: line({ c - u * 0.7, c - u, c - u * 0.7, c + u, c + u, c }); [p closePath]; break;
+        case 1: box(c - u * 0.8, c - u, c - u * 0.2, c + u); box(c + u * 0.2, c - u, c + u * 0.8, c + u); return;
+        case 2: box(c - u * 0.85, c - u * 0.85, c + u * 0.85, c + u * 0.85); return;
+        case 3: line({ c, c - u * 0.8, c, c + u * 0.8, c - u, c }); [p closePath]; line({ c + u, c - u * 0.8, c + u, c + u * 0.8, c, c }); [p closePath]; break;
+        case 4: line({ c, c - u * 0.8, c, c + u * 0.8, c + u, c }); [p closePath]; line({ c - u, c - u * 0.8, c - u, c + u * 0.8, c, c }); [p closePath]; break;
+        case 6: line({ c - u, c + u * 0.45, c - u * 0.35, c - u * 0.9, c + u * 0.35, c - u * 0.9, c + u, c + u * 0.45 }); [p closePath]; line({ c, c - u * 0.9, c, c + u * 0.45 }); [p stroke]; box(c - u * 1.15, c + u * 0.45, c + u * 1.15, c + u * 0.95); return;       // (notes running away from a keyboard)
+        case 7: { const CGFloat t[] = { 0.1, -0.5, 0.2, -0.9 }; for (int i = 0; i < 4; i++) { const CGFloat x = c - u + i * u * 0.52; box(x, c + u * t[i], x + u * 0.36, c + u * 0.9); } return; }       // (a graph)
+        default: {
+            box(c - u, c - u * 0.35, c - u * 0.4, c + u * 0.35); line({ c - u * 0.5, c - u * 0.35, c + u * 0.1, c - u * 0.9, c + u * 0.1, c + u * 0.9, c - u * 0.5, c + u * 0.35 }); [p closePath]; [p fill]; [p removeAllPoints];
+            if (_lit) { [rgb(0xE03030) setStroke]; line({ c + u * 0.4, c - u * 0.4, c + u * 1.1, c + u * 0.4 }); line({ c + u * 0.4, c + u * 0.4, c + u * 1.1, c - u * 0.4 }); } else { line({ c + u * 0.5, c - u * 0.4, c + u * 0.5, c + u * 0.4 }); line({ c + u * 0.95, c - u * 0.7, c + u * 0.95, c + u * 0.7 }); }
+            [p stroke]; return;
+        }
+    }
+    [p fill];
+}
+@end
+
+/// The songs of an archive, to choose from.
+@interface Songs : UITableViewController <UISearchBarDelegate>
+@property(nonatomic, copy) ToInt picked;
+- (instancetype)initWith:(NSArray<NSString *> *)names title:(NSString *)title;
+@end
+@implementation Songs { NSArray<NSString *> *_names; NSArray<NSNumber *> *_shown; }
+- (instancetype)initWith:(NSArray<NSString *> *)names title:(NSString *)title { if ((self = [super initWithStyle:UITableViewStylePlain])) { _names = names; self.title = title; [self searchBar:[UISearchBar new] textDidChange:@""]; } return self; }
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
+    UISearchBar *b = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 320, 52)]; b.placeholder = @"Find by name"; b.delegate = self; self.tableView.tableHeaderView = b;
+}
+- (void)cancel { _picked(-1); }
+- (void)searchBar:(UISearchBar *)b textDidChange:(NSString *)t { NSMutableArray *a = [NSMutableArray new]; for (NSUInteger i = 0; i < _names.count; i++) if (t.length == 0 || [_names[i] localizedCaseInsensitiveContainsString:t]) [a addObject:@(i)]; _shown = a; [self.tableView reloadData]; }
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return (NSInteger)_shown.count; }
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i { UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"c"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"c"]; c.textLabel.text = _names[_shown[(NSUInteger)i.row].unsignedIntegerValue]; c.textLabel.numberOfLines = 0; return c; }
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)i { _picked(_shown[(NSUInteger)i.row].intValue); }
+@end
+
+// ------------------------------------------------------------------ the window
+
+@interface Screen () <UIDocumentPickerDelegate, UIGestureRecognizerDelegate>
+@end
+@implementation Screen {
+    Picture *_picture; Words *_box, *_plots; UIView *_main; Column *_tools; Flow *_flow; Row *_menus; Icon *_play, *_pause, *_mute, *_deep, *_graphs; Bar *_vol, *_speed, *_notes, *_pos; Num *_speedBox, *_notesBox; PrefsPage *_prefs; Cover *_loading; UILabel *_loadText; NSTimer *_timer; UIView *_top;
+    std::shared_ptr<Song> _song; std::unique_ptr<Player> _player; std::unique_ptr<Output> _out; std::string _stat[Stats::LINES]; double _rate; BOOL _full, _forFonts; std::atomic<int> _load; std::shared_ptr<std::atomic<bool>> _stop; NSFileCoordinator *_waiting;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad]; _rate = 1; _picture = [Picture new]; _box = [Words new]; _plots = [Words new]; __weak Screen *me = self;
+    [_picture setClock:[me]() -> int64_t { Screen *s = me; return s && s->_player ? s->_player->time() : 0; }];
+    [_picture setAfter:^{ Screen *s = me; if (s && S.graphs.on && s->_song) [s->_plots setNeedsDisplay]; }];
+    _box.draw = ^(CGSize z) { [me drawBox:z]; }; _plots.draw = ^(CGSize z) { [me drawPlots]; };
+    UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]; t.numberOfTapsRequired = 2; [_picture addGestureRecognizer:t];
+    Fonts::changed = [me] { Screen *s = me; if (!s) return; if (s->_player && !Fonts::loading) s->_player->fonts(Fonts::now); if (s->_prefs) [NSNotificationCenter.defaultCenter postNotificationName:@"fonts" object:nil]; };
+    [self rebuild]; _timer = [NSTimer timerWithTimeInterval:1 / 15.0 target:self selector:@selector(tick) userInfo:nil repeats:YES]; [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+    NSNotificationCenter *n = NSNotificationCenter.defaultCenter; [n addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil]; [n addObserver:self selector:@selector(route:) name:AVAudioSessionRouteChangeNotification object:nil]; [n addObserver:self selector:@selector(lost) name:AVAudioSessionMediaServicesWereResetNotification object:nil];
+}
+- (BOOL)prefersStatusBarHidden { return _full; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return _full; }
+- (UIStatusBarStyle)preferredStatusBarStyle { return look().dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDefault; }
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (void)viewDidAppear:(BOOL)a { [super viewDidAppear:a]; [self becomeFirstResponder]; }
+
+- (void)rebuild {
+    setLook(S.lightTheme); [_main removeFromSuperview]; __weak Screen *me = self; self.view.backgroundColor = look().bg; _main = [UIView new]; _menus = [Row new];
+    NSArray<NSString *> *names = @[ @"File", @"Play", @"View", @"Options", @"Help" ];
+    for (int i = 0; i < 5; i++) { Btn *b = [[Btn alloc] initWith:names[(NSUInteger)i] act:nil]; b.plain = YES; __weak Btn *at = b; b.act = ^{ [me menu:i at:at]; }; [_menus add:b width:0]; }
+    [_main addSubview:_menus]; Flow *f = _flow = [Flow new]; Row *r = [Row new];
+    _play = [[Icon alloc] initWith:0 say:@"Play" act:^{ [me setPaused:NO]; }]; _pause = [[Icon alloc] initWith:1 say:@"Pause" act:^{ [me setPaused:YES]; }]; _mute = [[Icon alloc] initWith:5 say:@"Mute" act:^{ S.mute = !S.mute; [me volume]; }];
+    for (Icon *i in @[ _play, _pause, [[Icon alloc] initWith:2 say:@"Stop" act:^{ [me stop]; }], [[Icon alloc] initWith:3 say:@"Skip Back" act:^{ [me skip:-1]; }], [[Icon alloc] initWith:4 say:@"Skip Fwd" act:^{ [me skip:1]; }], _mute ]) [f add:i width:0];
+    _vol = [[Bar alloc] initWith:100 value:(int)lround(S.volume * 100) name:@"Volume" changed:^(int v) { S.volume = v / 100.0; S.mute = false; [me volume]; }]; [f add:_vol width:120];
+    [r add:text(@"Playback:") width:0]; _speed = [[Bar alloc] initWith:1000 value:Speeds::toSlider(_rate) name:@"Playback speed" changed:^(int v) { Screen *s = me; if (s) { s->_rate = abs(v - 500) < 23 ? 1 : Speeds::speed(v); [s numbers]; } }]; _speed.released = ^(int v) { Screen *s = me; if (s) [s setSpeed:s->_rate]; }; [r add:_speed width:150];
+    _speedBox = [[Num alloc] initWith:100 low:5 high:1600 act:nil]; _speedBox.accessibilityLabel = @"Playback speed"; _speedBox.done = ^{ Screen *s = me; if (s) { const double v = s->_speedBox.text.doubleValue; [s setSpeed:v > 0 ? v / 100 : s->_rate]; } }; [r add:_speedBox width:76]; [f add:r width:0];
+    r = [Row new]; [r add:text(@"Notes:") width:0]; _notes = [[Bar alloc] initWith:1000 value:Speeds::noteSlider(S.view.noteSpeed) name:@"Note speed" changed:^(int v) { S.view.noteSpeed = abs(v - 500) < 23 ? 0.06 : Speeds::note(v); Screen *s = me; [s numbers]; if (s) [s->_picture redraw]; }]; [r add:_notes width:150];
+    _notesBox = [[Num alloc] initWith:1 low:0 high:1000 act:nil]; _notesBox.accessibilityLabel = @"Note speed"; _notesBox.done = ^{ Screen *s = me; if (s) { const double v = s->_notesBox.text.doubleValue; [s setNotes:v > 0 ? 0.06 / v : S.view.noteSpeed]; } }; [r add:_notesBox width:76]; [f add:r width:0];
+    _deep = [[Icon alloc] initWith:6 say:@"3D view (MIDITrail)" act:^{ S.trail.on = !S.trail.on; [me seen]; }]; [f add:_deep width:0]; _graphs = [[Icon alloc] initWith:7 say:@"Graphs" act:^{ S.graphs.on = !S.graphs.on; [me seen]; }]; [f add:_graphs width:0];
+    _tools = [Column new]; _tools.pad = UIEdgeInsetsMake(0, 8, 0, 8); [_tools add:f top:0]; _pos = [[Bar alloc] initWith:10000 value:0 name:@"Position" changed:nil];
+    _pos.released = ^(int v) { Screen *s = me; if (s && s->_player) { Player &p = *s->_player; p.seek(p.startUs() + (int64_t)((p.endUs() - p.startUs()) * (v / 10000.0))); [s shown]; } }; [_tools add:_pos top:0]; [_main addSubview:_tools];
+    [_main addSubview:_picture]; [_main addSubview:_plots]; [_main addSubview:_box]; [self.view insertSubview:_main atIndex:0]; [self numbers]; [self volume]; [self seen]; [self setNeedsStatusBarAppearanceUpdate];
+}
+- (UIEdgeInsets)safe { if (@available(iOS 11.0, *)) return self.view.safeAreaInsets; return UIEdgeInsetsMake(self.topLayoutGuide.length, 0, self.bottomLayoutGuide.length, 0); }
+- (void)viewSafeAreaInsetsDidChange { [super viewSafeAreaInsetsDidChange]; [self.view setNeedsLayout]; }
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews]; const CGRect all = self.view.bounds; const UIEdgeInsets e = [self safe]; CGRect in = UIEdgeInsetsInsetRect(all, e); if (_full && !S.keepToolbar) in = all;
+    // the settings that change the picture go beside it where there is room, so it can be seen as they change
+    CGRect side = in; if (_prefs && [_prefs beside]) { if (in.size.width >= 840) { side.size.width = round(in.size.width * 0.44); side.origin.x = CGRectGetMaxX(in) - side.size.width; in.size.width -= side.size.width; } else if (in.size.height >= 900) { side.size.height = round(in.size.height * 0.45); side.origin.y = CGRectGetMaxY(in) - side.size.height; in.size.height -= side.size.height; } }
+    _main.frame = in; _prefs.frame = side; _loading.frame = all; CGFloat y = 0; const CGFloat w = in.size.width; _menus.hidden = _full; _tools.hidden = _full && !S.keepToolbar;
+    if (!_menus.hidden) { const CGSize z = [_menus sizeThatFits:CGSizeMake(w, 100)]; _menus.frame = CGRectMake(4, 0, MIN(w, z.width), z.height); y = z.height; }
+    if (!_tools.hidden) { const CGFloat h = [_tools sizeThatFits:CGSizeMake(w, 1000)].height; _tools.frame = CGRectMake(0, y, w, h); y += h; }
+    _picture.frame = CGRectMake(0, y, w, MAX(1, in.size.height - y)); _plots.frame = _picture.frame; [self shown];
+}
+- (void)tapped { if (_song) [self full:!_full]; }
+- (void)full:(BOOL)f { _full = f; [self setNeedsStatusBarAppearanceUpdate]; if (@available(iOS 11.0, *)) [self setNeedsUpdateOfHomeIndicatorAutoHidden]; [self.view setNeedsLayout]; }
+
+// ------------------------------------------------------------------ the words
+
+- (void)shown {
+    [_picture redraw]; _plots.hidden = !(S.graphs.on && _song); [_plots setNeedsDisplay]; _box.hidden = !_song || !S.stats; if (_box.hidden) return;
+    const int64_t t = _player ? _player->time() : 0; Stats::values(_stat, *_song, t, _picture.fps);
+    if (_player) { _stat[9] = decimal(_player->bufferedSecs(), 1) + "/" + decimal(_player->ringSecs(), 0) + " s"; _stat[10] = std::to_string((int)lround(_player->degradedShare() * 100)) + "%"; _stat[11] = count(_player->voices()); _stat[12] = decimal(_player->load() * 100, 1) + "%"; }
+    const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); CGFloat most = 0; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) most = MAX(most, wide(@(Stats::LABELS[i]), f) + wide(ns(_stat[i]), f) + 12 * k);
+    const CGRect p = _picture.frame; const CGFloat w = MAX(156 * k, most + 12 * k), h = Stats::high(S, 1), keys = S.view.keyboard && !S.trail.on ? p.size.height * 0.26 : 0;
+    _box.frame = CGRectMake(S.statCorner & 1 ? p.origin.x : CGRectGetMaxX(p) - w, S.statCorner & 2 ? CGRectGetMaxY(p) - keys - h : p.origin.y, w, h); [_box setNeedsDisplay];
+}
+- (void)write:(NSString *)s x:(CGFloat)x y:(CGFloat)y font:(UIFont *)f color:(UIColor *)c shadow:(CGFloat)d { if (S.statShadow) [s drawAtPoint:CGPointMake(x + d, y + d) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: rgb(0x404040) }]; [s drawAtPoint:CGPointMake(x, y) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: c }]; }
+- (void)drawBox:(CGSize)z {
+    const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); if (S.statBack) { [[UIColor colorWithWhite:0 alpha:0.5] setFill]; UIRectFillUsingBlendMode(CGRectMake(0, 0, z.width, z.height), kCGBlendModeNormal); }
+    CGFloat y = 3 * k; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) { NSString *v = ns(_stat[i]); const CGFloat at = y + 13 * k - f.ascender; [self write:@(Stats::LABELS[i]) x:6 * k y:at font:f color:UIColor.whiteColor shadow:k]; [self write:v x:z.width - 6 * k - wide(v, f) y:at font:f color:UIColor.whiteColor shadow:k]; y += 16 * k; }
+}
+- (void)drawPlots { const CGFloat s = _picture.scale; for (const Graphs::Text &t : [_picture texts]) { UIFont *f = letters(t.px / s); [self write:ns(t.s) x:t.x / s y:(t.y + t.px * 0.95) / s - f.ascender font:f color:rgb(t.rgb) shadow:t.px / 15 / s]; } }
+
+// ------------------------------------------------------------------ playing
+
+- (void)numbers { if (!_speedBox.isFirstResponder) _speedBox.text = [ns(decimal(_rate * 100, 4)) stringByAppendingString:@"%"]; if (!_notesBox.isFirstResponder) _notesBox.text = [ns(decimal(0.06 / S.view.noteSpeed, 3)) stringByAppendingString:@"x"]; }
+- (void)volume { _mute.lit = S.mute; if (!_vol.tracking) _vol.value = (float)(S.volume * 100); if (_player) _player->setVolume(S.volume, S.mute); }
+- (void)buttons { const BOOL on = _player != nullptr; _play.enabled = _pause.enabled = _pos.enabled = on; _play.lit = on && !_player->paused(); _pause.lit = on && _player->paused(); }
+- (void)setSpeed:(double)s { _rate = MAX(0.05, MIN(16, s)); if (_player) _player->setSpeed(_rate); _speed.value = Speeds::toSlider(_rate); _speedBox.text = [ns(decimal(_rate * 100, 4)) stringByAppendingString:@"%"]; }
+- (void)setNotes:(double)n { S.view.noteSpeed = MAX(0.0005, MIN(1000, n)); _notes.value = Speeds::noteSlider(S.view.noteSpeed); _notesBox.text = [ns(decimal(0.06 / S.view.noteSpeed, 3)) stringByAppendingString:@"x"]; [self shown]; }
+- (void)setPaused:(BOOL)p {
+    if (!_player || (bool)p == _player->paused()) return;
+    if (!_player->setPaused(p)) { tell(@"No sound output", @"iOS did not let the sound start. Another app may be using it: try again."); return; }
+    if (p) [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+    [_picture running:!p]; UIApplication.sharedApplication.idleTimerDisabled = !p; [self buttons]; [self shown];
+}
+- (void)stop { if (!_player) return; [self setPaused:YES]; _player->seek(_player->startUs()); [self tick]; [self shown]; }
+- (void)skip:(int)d { if (_player) { _player->seek(_player->time() + (int64_t)(d * S.skipSecs * 1e6)); [self shown]; } }
+- (void)tick {
+    if (!_player) return;
+    if (_player->ended()) [self setPaused:YES];
+    if (!_pos.tracking) _pos.value = (float)((_player->time() - _player->startUs()) * 10000.0 / MAX((int64_t)1, _player->endUs() - _player->startUs()));
+    if (!_player->paused()) { [self shown]; }
+}
+- (void)interrupted:(NSNotification *)n { if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan) dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; }); }
+- (void)route:(NSNotification *)n { if ([n.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; }); }      // (headphones pulled out)
+- (void)lost { dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; [self heard:YES]; }); }
+- (void)away:(BOOL)away { if (away) { [self setPaused:YES]; saveSettings(); } [_picture away:away]; }
+- (int)screenRate { return [_picture screenRate]; }
+
+- (void)closeSong { if (_player) { [self setPaused:YES]; _player.reset(); _out.reset(); } _song.reset(); [_picture song:nullptr]; self.title = nil; [self buttons]; [self shown]; }
+- (void)make:(int64_t)at has:(BOOL)has paused:(BOOL)paused {
+    _player.reset(); _out.reset(); SynthSettings s = S.forSynth();
+    try { _player.reset(new Player(_song, s, Fonts::now, S.prerender ? S.ahead : 0.25)); } catch (std::exception &) { _player.reset(); [self closeSong]; tell(@"Not enough memory", @"Close other apps, or lower \"Render ahead\" in Preferences > Audio."); return; }
+    _out.reset(new Output(_player.get(), s.rate)); Output *o = _out.get(); _player->startOutput = [o] { return o->start(); }; _player->stopOutput = [o] { o->stop(); };
+    [self limits]; _player->setSpeed(_rate); _player->setVolume(S.volume, S.mute); if (has) _player->seek(at);
+    [self buttons]; [self shown]; [self tick]; if (!paused) [self setPaused:NO];
+    if (!Fonts::loading && !Fonts::now->playable()) tell(@"No SoundFont loaded", @"The song will be silent. Add an .sf2 or .sf2v2 file in Preferences > SoundFonts.");
+}
+- (void)limits { if (!_player) return; _player->minVelocity = S.velFloor ? S.minVel : 0; _player->collapse = S.collapse; _player->degradeOn = S.prerender && S.degrade; _player->maxCpu = S.prerender ? 0 : S.synth.maxCpu; }
+- (void)seen { _deep.lit = S.trail.on; _graphs.lit = S.graphs.on; [self.view setNeedsLayout]; [self shown]; }
+- (void)heard:(BOOL)restart { if (!_player) return; [self limits]; if (!restart) { _player->settings(S.forSynth()); return; } const int64_t t = _player->time(); const BOOL p = _player->paused(); if (!p) [self setPaused:YES]; [self make:t has:YES paused:p]; }
+
+// ------------------------------------------------------------------ songs
+
+- (void)pick:(BOOL)fonts {
+    _forFonts = fonts; UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[ @"public.data" ] inMode:UIDocumentPickerModeOpen]; p.delegate = self; if (@available(iOS 11.0, *)) p.allowsMultipleSelection = fonts;
+    [front() presentViewController:p animated:YES completion:nil];
+}
+- (void)addFonts { [self pick:YES]; }
+- (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)u { [self got:u]; }
+- (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentAtURL:(NSURL *)u { if (@available(iOS 11.0, *)) return; [self got:@[ u ]]; }
+- (void)got:(NSArray<NSURL *> *)u { if (!u.count) return; if (_forFonts) [self import:u]; else [self openURL:u[0]]; }
+- (void)import:(NSArray<NSURL *> *)all {
+    [self showLoading:@"Adding SoundFonts..."]; const int id = ++_load;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableString *bad = [NSMutableString new]; for (NSURL *u in all) { if (self->_load != id) break; NSString *e = Fonts::import(u); if (e) [bad appendFormat:@"%@: %@\n", u.lastPathComponent, e]; }
+        dispatch_async(dispatch_get_main_queue(), ^{ if (self->_load == id) [self showLoading:nil]; Fonts::reload(); if (bad.length) tell(@"Not added", bad); });
+    });
+}
+- (void)openURL:(NSURL *)u {
+    NSString *end = u.pathExtension.lowercaseString; if ([end isEqualToString:@"sf2"] || [end isEqualToString:@"sf2v2"]) { [self import:@[ u ]]; return; }
+    [self open:u start:YES];
+}
+- (void)open:(NSURL *)u start:(BOOL)start {
+    [self setPaused:YES]; const int id = ++_load; auto stop = _stop = std::make_shared<std::atomic<bool>>(false); NSString *name = u.lastPathComponent; [self showLoading:[NSString stringWithFormat:@"Loading %@...", name]]; NSFileCoordinator *co = _waiting = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const BOOL open = [u startAccessingSecurityScopedResource]; __block std::shared_ptr<Song> got; __block NSString *why = nil; __block BOOL cut = NO; NSError *e = nil;
+        // (from iCloud the file is fetched first)
+        [co coordinateReadingItemAtURL:u options:NSFileCoordinatorReadingWithoutChanges error:&e byAccessor:^(NSURL *f) {
+            Told t; auto last = std::make_shared<double>(0); Screen *on = self;
+            t.at = [=](const std::string &stage, int pct) { const double now = CACurrentMediaTime(); if (now - *last > 0.1) { *last = now; const int mine = id; Screen *y = on; NSString *s = [NSString stringWithFormat:pct > 0 ? @"%@\n%@  %d%%" : @"%@\n%@...", name, ns(stage), pct]; dispatch_async(dispatch_get_main_queue(), ^{ if (y->_load == mine) { y->_loadText.text = s; [y->_loading setNeedsLayout]; } }); } return !*stop; };
+            t.choose = [=](const std::vector<std::string> &names) { return [on which:names of:name stop:stop]; };
+            try { got = Song::load(f.fileSystemRepresentation, NSTemporaryDirectory().fileSystemRepresentation, t); } catch (const Cancelled &) { cut = YES; } catch (const Fail &x) { why = ns(x.what()); } catch (const std::bad_alloc &) { why = @"There is not enough free memory to open this song. Close other apps and try again."; } catch (const std::exception &) { why = @"This MIDI file could not be read."; }
+        }];
+        if (open) [u stopAccessingSecurityScopedResource];
+        if (!got && !why && !cut) why = e.localizedDescription ?: @"The file could not be read.";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_load != id) return;
+            [self showLoading:nil]; if (cut) return;
+            if (!got) { tell([NSString stringWithFormat:@"Can't open %@", name], why); return; }
+            [self closeSong]; self->_song = got; [self->_picture song:got]; self.title = ns(got->name); [self make:0 has:NO paused:!start || S.startPaused];
+        });
+    });
+}
+/// Asks which song of an archive to play; for the thread that unpacks it.
+- (int)which:(const std::vector<std::string> &)names of:(NSString *)title stop:(std::shared_ptr<std::atomic<bool>>)stop {
+    NSMutableArray<NSString *> *a = [NSMutableArray new]; for (auto &n : names) [a addObject:ns(n)]; __block int got = -1; dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Songs *l = [[Songs alloc] initWith:a title:title]; UINavigationController *c = [[UINavigationController alloc] initWithRootViewController:l]; c.modalPresentationStyle = UIModalPresentationFormSheet; if (@available(iOS 13.0, *)) c.modalInPresentation = YES;
+        l.picked = ^(int i) { got = i; [c dismissViewControllerAnimated:YES completion:^{ dispatch_semaphore_signal(done); }]; }; [front() presentViewController:c animated:YES completion:nil];
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER); return got;
+}
+- (void)showLoading:(NSString *)s {
+    [_loading removeFromSuperview]; _loading = nil; _loadText = nil; if (!s) return;
+    __weak Screen *me = self; Column *c = [Column new]; _loadText = text(s); [c add:_loadText top:0]; UIActivityIndicatorView *y = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:look().dark ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray]; [y startAnimating]; [c add:y top:14];
+    [c add:[[Btn alloc] initWith:@"Cancel" act:^{ Screen *x = me; if (!x) return; x->_load++; if (x->_stop) *x->_stop = true; [x->_waiting cancel]; [x showLoading:nil]; }] top:14];
+    _loading = [[Cover alloc] initWith:c width:340]; [self.view addSubview:_loading]; [self.view setNeedsLayout];
+}
+
+// ------------------------------------------------------------------ menus
+
+- (void)menu:(int)n at:(UIView *)at {
+    auto tick = [](bool on, NSString *s) { return on ? [@"\u2714  " stringByAppendingString:s] : s; }; NSArray<NSString *> *a = nil;
+    switch (n) {
+        case 0: a = _player ? @[ @"Play Song...", @"Play the demo song", @"Close File" ] : @[ @"Play Song...", @"Play the demo song" ]; break;
+        case 1: a = @[ @"Play/Pause", @"Stop", @"Skip Fwd", @"Skip Back", @"Faster Playback", @"Slower Playback", @"Reset", @"Faster Notes", @"Slower Notes", @"Volume Up", @"Volume Down", @"Mute" ]; break;
+        case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit..." ]; break;
+        case 3: a = @[ @"Preferences...", @"SoundFonts...", @"Synthesizer settings..." ]; break;
+        default: [self about]; return;
+    }
+    choose(at, nil, a, ^(int i) { if (i >= 0) [self command:n * 100 + i]; });
+}
+- (void)command:(int)c {
+    switch (c) {
+        case 0: [self pick:NO]; break;
+        case 1: [self open:[NSBundle.mainBundle URLForResource:@"Godowsky - Study of Chopin Etude Op. 10, No. 1" withExtension:@"mid"] start:YES]; break;
+        case 2: [self closeSong]; break;
+        case 100: if (_player) [self setPaused:!_player->paused()]; break;
+        case 101: [self stop]; break; case 102: [self skip:1]; break; case 103: [self skip:-1]; break;
+        case 104: [self setSpeed:_rate + 0.1]; break; case 105: [self setSpeed:_rate - 0.1]; break; case 106: [self setSpeed:1]; break;
+        case 107: [self setNotes:S.view.noteSpeed / 1.1]; break; case 108: [self setNotes:S.view.noteSpeed * 1.1]; break;
+        case 109: S.volume = MIN(1, S.volume + 0.1); [self volume]; break; case 110: S.volume = MAX(0, S.volume - 0.1); [self volume]; break; case 111: S.mute = !S.mute; [self volume]; break;
+        case 200: S.keepToolbar = !S.keepToolbar; [self.view setNeedsLayout]; break; case 201: S.view.keyboard = !S.view.keyboard; [self seen]; break; case 202: [self full:YES]; break;
+        case 203: S.trail.on = !S.trail.on; [self seen]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break;
+        case 300: [self prefs:0]; break; case 301: [self prefs:7]; break; case 302: [self prefs:8]; break; case 400: [self about]; break;
+        default: break;
+    }
+    saveSettings();
+}
+- (void)about {
+    NSString *t = [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"about" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil] ?: @""; Column *c = [Column new]; __block Cover *v; UILabel *h = text(@"About MIDI Suite"); h.font = [UIFont boldSystemFontOfSize:17]; [c add:h top:0]; [c add:note(t) top:10];
+    [c add:[[Btn alloc] initWith:@"OK" act:^{ [v removeFromSuperview]; v = nil; }] top:14]; v = [[Cover alloc] initWith:c width:640]; v.frame = self.view.bounds; v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight; [self.view addSubview:v];
+}
+- (void)prefs:(int)n { if (_full) [self full:NO]; if (!_prefs) { _prefs = [[PrefsPage alloc] initWith:self]; [self.view insertSubview:_prefs aboveSubview:_main]; } [_prefs tab:n]; [self.view setNeedsLayout]; }
+- (void)closePrefs { [_prefs endEditing:YES]; const BOOL re = _prefs.restart, theme = _prefs.theme; [_prefs removeFromSuperview]; _prefs = nil; saveSettings(); if (theme) [self rebuild]; [self heard:re]; [self.view setNeedsLayout]; [self seen]; [self becomeFirstResponder]; }
+
+/// The original's keys, for a keyboard.
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    if (_prefs || _loading || self.presentedViewController || _speedBox.isFirstResponder || _notesBox.isFirstResponder) return @[];
+    struct K { NSString *key; UIKeyModifierFlags m; }; static const K keys[] = { { @"o", UIKeyModifierCommand }, { @"w", UIKeyModifierCommand }, { @" ", 0 }, { @".", 0 }, { UIKeyInputRightArrow, 0 }, { UIKeyInputLeftArrow, 0 }, { UIKeyInputDownArrow, 0 }, { UIKeyInputUpArrow, 0 }, { @"r", 0 }, { UIKeyInputDownArrow, UIKeyModifierShift }, { UIKeyInputUpArrow, UIKeyModifierShift },
+        { UIKeyInputUpArrow, UIKeyModifierAlternate }, { UIKeyInputDownArrow, UIKeyModifierAlternate }, { @"m", 0 }, { @"k", UIKeyModifierCommand }, { @"f", UIKeyModifierCommand }, { @"t", UIKeyModifierCommand }, { @"g", UIKeyModifierCommand }, { @"p", UIKeyModifierCommand } };
+    NSMutableArray *a = [NSMutableArray new]; for (const K &k : keys) { UIKeyCommand *c = [UIKeyCommand keyCommandWithInput:k.key modifierFlags:k.m action:@selector(key:)]; if (@available(iOS 15.0, *)) c.wantsPriorityOverSystemBehavior = YES; [a addObject:c]; } return a;
+}
+- (void)key:(UIKeyCommand *)k {
+    NSString *s = k.input; const UIKeyModifierFlags m = k.modifierFlags; int c = -1;
+    if (m & UIKeyModifierCommand) { if ([s isEqualToString:@"f"]) { if (_song) [self full:!_full]; return; } c = [s isEqualToString:@"o"] ? 0 : [s isEqualToString:@"w"] ? 2 : [s isEqualToString:@"k"] ? 201 : [s isEqualToString:@"t"] ? 203 : [s isEqualToString:@"g"] ? 205 : 300; }
+    else if ([s isEqualToString:UIKeyInputDownArrow]) c = m & UIKeyModifierAlternate ? 110 : m & UIKeyModifierShift ? 107 : 104; else if ([s isEqualToString:UIKeyInputUpArrow]) c = m & UIKeyModifierAlternate ? 109 : m & UIKeyModifierShift ? 108 : 105;
+    else c = [s isEqualToString:@" "] ? 100 : [s isEqualToString:@"."] ? 101 : [s isEqualToString:UIKeyInputRightArrow] ? 102 : [s isEqualToString:UIKeyInputLeftArrow] ? 103 : [s isEqualToString:@"r"] ? 106 : 111;
+    [self command:c];
+}
+@end

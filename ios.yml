@@ -1,0 +1,28 @@
+# Builds MidiSuite.ipa on GitHub's Mac, and runs the app in the iPad simulator to take pictures of it.
+name: iPad app
+on:
+  push: { branches: [main, ios], paths: ["ios/**", ".github/workflows/ios.yml"] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the app
+        run: bash ios/build.sh device
+      - uses: actions/upload-artifact@v4
+        with: { name: MidiSuite-ipa, path: ios/build/MidiSuite.ipa }
+      - name: Run it in the simulator
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bash ios/simulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: ios/build/shots, if-no-files-found: ignore }
+      - name: Put it on the Releases page
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view ipad >/dev/null 2>&1 || gh release create ipad --prerelease --target "$GITHUB_SHA" --title "iPad and iPhone app" --notes "MidiSuite.ipa, for Sideloadly or AltStore."
+          gh release upload ipad ios/build/MidiSuite.ipa --clobber
