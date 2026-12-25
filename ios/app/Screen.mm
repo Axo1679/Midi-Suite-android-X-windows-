@@ -11,7 +11,7 @@
 
 void saveSettings(void) { [NSUserDefaults.standardUserDefaults setObject:ns(S.save()) forKey:@"settings"]; }
 static UIFont *letters(CGFloat px) { return [UIFont systemFontOfSize:px]; }
-static CGFloat wide(NSString *s, UIFont *f) { return [s sizeWithAttributes:@{ NSFontAttributeName: f }].width; }
+static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:@{ NSFontAttributeName: f }].width; }
 
 // ------------------------------------------------------------------ the picture
 
@@ -27,7 +27,7 @@ static CGFloat wide(NSString *s, UIFont *f) { return [s sizeWithAttributes:@{ NS
         _scale = MIN(UIScreen.mainScreen.scale, 1.75); self.contentScaleFactor = _scale; self.isAccessibilityElement = YES; self.accessibilityLabel = @"Picture. Double tap for full screen."; self.backgroundColor = UIColor.blackColor;
         _gl = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2]; [EAGLContext setCurrentContext:_gl];
         NSData *a = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"aura" ofType:@"raw"]]; std::vector<u8> aura(4096); if (a.length >= 4096) memcpy(aura.data(), a.bytes, 4096);
-        _painter.reset(new Painter(aura.data(), [](const std::string &s, float px) { return (float)wide(ns(s), letters(px)); }));
+        _painter.reset(new Painter(aura.data(), [](const std::string &s, float px) { return (float)textWidth(ns(s), letters(px)); }));
         glGenFramebuffers(1, &_frame); glGenRenderbuffers(1, &_color); glGenRenderbuffers(1, &_depth);
         _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(due)]; const float most = (float)self.screenRate;
         if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(60, most), most, most); else _link.preferredFramesPerSecond = (NSInteger)most;
@@ -214,14 +214,14 @@ static CGFloat wide(NSString *s, UIFont *f) { return [s sizeWithAttributes:@{ NS
     [_picture redraw]; _plots.hidden = !(S.graphs.on && _song); [_plots setNeedsDisplay]; _box.hidden = !_song || !S.stats; if (_box.hidden) return;
     const int64_t t = _player ? _player->time() : 0; Stats::values(_stat, *_song, t, _picture.fps);
     if (_player) { _stat[9] = decimal(_player->bufferedSecs(), 1) + "/" + decimal(_player->ringSecs(), 0) + " s"; _stat[10] = std::to_string((int)lround(_player->degradedShare() * 100)) + "%"; _stat[11] = count(_player->voices()); _stat[12] = decimal(_player->load() * 100, 1) + "%"; }
-    const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); CGFloat most = 0; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) most = MAX(most, wide(@(Stats::LABELS[i]), f) + wide(ns(_stat[i]), f) + 12 * k);
+    const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); CGFloat most = 0; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) most = MAX(most, textWidth(@(Stats::LABELS[i]), f) + textWidth(ns(_stat[i]), f) + 12 * k);
     const CGRect p = _picture.frame; const CGFloat w = MAX(156 * k, most + 12 * k), h = Stats::high(S, 1), keys = S.view.keyboard && !S.trail.on ? p.size.height * 0.26 : 0;
     _box.frame = CGRectMake(S.statCorner & 1 ? p.origin.x : CGRectGetMaxX(p) - w, S.statCorner & 2 ? CGRectGetMaxY(p) - keys - h : p.origin.y, w, h); [_box setNeedsDisplay];
 }
 - (void)write:(NSString *)s x:(CGFloat)x y:(CGFloat)y font:(UIFont *)f color:(UIColor *)c shadow:(CGFloat)d { if (S.statShadow) [s drawAtPoint:CGPointMake(x + d, y + d) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: rgb(0x404040) }]; [s drawAtPoint:CGPointMake(x, y) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: c }]; }
 - (void)drawBox:(CGSize)z {
     const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); if (S.statBack) { [[UIColor colorWithWhite:0 alpha:0.5] setFill]; UIRectFillUsingBlendMode(CGRectMake(0, 0, z.width, z.height), kCGBlendModeNormal); }
-    CGFloat y = 3 * k; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) { NSString *v = ns(_stat[i]); const CGFloat at = y + 13 * k - f.ascender; [self write:@(Stats::LABELS[i]) x:6 * k y:at font:f color:UIColor.whiteColor shadow:k]; [self write:v x:z.width - 6 * k - wide(v, f) y:at font:f color:UIColor.whiteColor shadow:k]; y += 16 * k; }
+    CGFloat y = 3 * k; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) { NSString *v = ns(_stat[i]); const CGFloat at = y + 13 * k - f.ascender; [self write:@(Stats::LABELS[i]) x:6 * k y:at font:f color:UIColor.whiteColor shadow:k]; [self write:v x:z.width - 6 * k - textWidth(v, f) y:at font:f color:UIColor.whiteColor shadow:k]; y += 16 * k; }
 }
 - (void)drawPlots { const CGFloat s = _picture.scale; for (const Graphs::Text &t : [_picture texts]) { UIFont *f = letters(t.px / s); [self write:ns(t.s) x:t.x / s y:(t.y + t.px * 0.95) / s - f.ascender font:f color:rgb(t.rgb) shadow:t.px / 15 / s]; } }
 
