@@ -188,7 +188,8 @@ struct Voice {
             if (g[PAN] != wasPan) { wasPan = g[PAN]; const double p = (wasPan + 500) / 1000 * (M_PI / 2); panL = (float)std::cos(p); panR = (float)std::sin(p); }
             ngl = gn * panL; ngr = gn * panR;
         }
-        const float nrev = set.effects ? gn * g[REVERB] / 1000 : 0, ncho = set.effects ? gn * g[CHORUS] / 1000 : 0;
+        float nrev = set.effects ? gn * g[REVERB] / 1000 : 0, ncho = set.effects ? gn * g[CHORUS] / 1000 : 0;
+        if (set.effects) { if (set.moreReverb > 0) nrev += gn * set.moreReverb; if (set.moreChorus > 0) ncho += gn * set.moreChorus; }
         if (first) { first = false; if (!set.rampIn) { gl = ngl; gr = ngr; rev = nrev; cho = ncho; } else gl = gr = rev = cho = 0; }
         const float fc = g[FC] + modLfo * g[MODLFO_FC] + me * g[MODENV_FC];
         if (fc < 13400 || g[Q] > 0 || filterOn) {
@@ -385,12 +386,13 @@ public:
 
 Synth::Synth(const SynthSettings &s, std::shared_ptr<FontList> f) : rate(s.rate), set(s), next(s) {
     const int n = std::max(1, std::min(s.threads, 16)); limitNow = std::max(n, s.voices);
+    set.ready(); next.ready(); took.resize(n); missed.assign(16 * 128, 0);
     for (int i = 0; i < n; i++) { parts.emplace_back(new SynthPart(i, n, std::max(1, limitNow / n))); parts[i]->fonts = f; }
     if (n > 1) crew.reset(new Crew(n, true));
     fx.reset(new Effects(rate));
 }
 Synth::~Synth() {}
-void Synth::settings(const SynthSettings &s) { std::lock_guard<std::mutex> l(m); next = s; changed = true; }
+void Synth::settings(const SynthSettings &s) { std::lock_guard<std::mutex> l(m); next = s; next.ready(); changed = true; }
 void Synth::fonts(std::shared_ptr<FontList> f) { std::lock_guard<std::mutex> l(m); newFonts = std::move(f); changed = true; }
 void Synth::take() {
     if (!changed) return;
@@ -413,10 +415,31 @@ static int filter(int m, const SynthSettings &s) {
     }
     return m;
 }
+/// Whether a note's start or end goes in. As OmniMIDI and PFAviz++ do it, a note of velocity v is taken while its part has taken fewer than v / 127 of the
+/// limit in the last second, or in this millisecond at a second's rate; so the thousands of silent notes a picture is drawn with cost nothing, and the
+/// melody stays. (a chord's worth in one millisecond never counts as a rush)
+bool Synth::takes(int m, int64_t at, int limit) {
+    const int slot = (m & 15) << 7 | (m >> 8 & 127), v = m >> 16 & 127;
+    if ((m & 0xF0) != 0x90 || v == 0) { if (missed[slot] == 0) return true; missed[slot]--; return false; }
+    if (limit <= 0) return true;
+    Taken &t = took[(size_t)(m >> 8 & 127) % took.size()]; const int64_t ms = at * 1000 / rate;
+    if (t.at < 0 || ms - t.at >= 1000) { memset(t.ms, 0, sizeof t.ms); t.all = 0; t.at = ms; }
+    while (t.at < ms) { t.at++; int &c = t.ms[t.at % 1000]; t.all -= c; c = 0; }
+    int &c = t.ms[t.at % 1000];
+    if ((int64_t)v * limit / 127 <= std::max<int64_t>(t.all, (c - 16) * (int64_t)4000 / 3)) { missed[slot]++; return false; }
+    c++; t.all++; return true;
+}
+void Synth::forget() { std::fill(missed.begin(), missed.end(), 0); for (Taken &t : took) t.at = -1; }
 void Synth::render(const int *times, const int *msgs, int n, float *l, float *r, int frames) {
     const double t0 = ::seconds(); take();
     if ((int)at_.size() < n) { at_.resize(n * 2); msg_.resize(n * 2); }
-    int c = 0; for (int i = 0; i < n; i++) if (const int x = filter(msgs[i], set)) { at_[c] = times[i]; msg_[c++] = x; }
+    int c = 0;
+    for (int i = 0; i < n; i++) if (const int x = filter(msgs[i], set)) {
+        const int st = x & 0xF0;
+        if (st == 0x90 || st == 0x80) { if (!takes(x, frame + times[i], set.nps)) continue; } else if (x == RESET_GM || x == RESET_GS || x == RESET_XG) forget();
+        at_[c] = times[i]; msg_[c++] = x;
+    }
+    frame += frames;
     auto job = [&](int i) { parts[i]->render(at_.data(), msg_.data(), c, frames, set); };
     if (crew) crew->run((int)parts.size(), job); else job(0);
     int v = parts[0]->sounding; SynthPart &f = *parts[0];

@@ -48,7 +48,24 @@ void Trail::build(const TrailSettings &s, const ViewSettings &v, int w, int h, i
     // --- rows of the picture along the notes' plane, for leaving out hidden notes: the angle the camera sees them at
     rowH = std::max(0.05, std::fabs(vertical ? s.offsetX : s.offsetY)); rowS = vertical ? -s.offsetY : s.offsetX; rowK = std::min(h / tan * 0.67, 24000 / M_PI);       // (one to a pixel at the edges of the picture, where they cover the least)
     const double zBack = s.clip ? 0 : -s.back, zFar = std::max(0.1, s.distance); row0 = row(zBack); rows = row(zFar) - row0 + 1; if ((int)rowAt.size() < rows + 2) rowAt.resize(rows + 2);
-    for (int i = 0; i <= rows; i++) { const double at = (row0 + i) / rowK, t = at >= 1.5707 ? 0 : std::ceil((now + (std::tan(at) * rowH - rowS) * unit) / song->unit); rowAt[i] = i == 0 ? INT64_MIN : at >= 1.5707 || t > 9e18 ? INT64_MAX : t < -9e18 ? INT64_MIN : (int64_t)t; }
+    far_ = -1; zEdge = zFar;
+    for (int i = 0; i <= rows; i++) {
+        const double at = (row0 + i) / rowK, z = at >= 1.5707 ? 1e9 : std::tan(at) * rowH - rowS, t = std::ceil((now + z * unit) / song->unit);
+        rowAt[i] = i == 0 ? INT64_MIN : at >= 1.5707 || t > 9e18 ? INT64_MAX : t < -9e18 ? INT64_MIN : (int64_t)t;
+        if (i > 1 && z > 0.05 && z < zFar && deep(z, unit) * song->unit > 1500) { far_ = i; break; }
+    }
+    if (far_ >= 0) {
+        const auto at = [&](int64_t t) { return (t * (double)song->unit - now) / unit; };
+        int64_t bin = 4; while (bin < deep(at(rowAt[far_]), unit)) bin *= 2;
+        int64_t t = (rowAt[far_] + bin - 1) / bin * bin; const int64_t end = (int64_t)std::ceil((now + zFar * unit) / song->unit);
+        zEdge = at(t); int i = far_;
+        for (; t < end; t += bin) {
+            if ((t & (bin * 2 - 1)) == 0 && bin < deep(at(t), unit)) bin *= 2;
+            if ((int)rowAt.size() < i + 8) rowAt.resize(i * 2 + 64);
+            for (int j = 0; j < 4; j++) rowAt[i++] = t + bin / 4 * j;
+        }
+        rowAt[i] = t; rows = i; if (i == far_) far_ = -1;
+    }
     rowAt[rows + 1] = INT64_MAX;
     // --- the keys' movement, in 60ths of a second of the song
     double step = before == INT64_MIN ? -1 : (now - before) / 1e6 * 60; if (step < 0 || step > 60) { memset(press, 0, sizeof press); step = 1; owed = 0; }
@@ -93,7 +110,9 @@ void Trail::face(Mesh &m, const float *p, uint32_t c) const { m.room(); for (int
 /// Which notes of key k can be seen, latest first: into keep.
 void Trail::cull(Lane &l, int k, int from, int to) {
     const Song &g = *song; const int64_t a = g.keyAt[k]; auto &found = keep[k]; if (found.empty()) found.resize(64); const int sh = g.shift; const int64_t mask = (1LL << sh) - 1;
-    if ((int)l.next.size() < rows + 2) l.next.resize(rows + 2);
+    if ((int)l.next.size() < rows + 2) l.next.resize(rows + 64);
+    if (far_ >= 0) { if ((int)who[k].size() < rows + 2) { who[k].resize(rows + 64); cover[k].resize(rows + 64); } std::fill(cover[k].begin() + far_, cover[k].begin() + rows + 1, 0.f); }
+    int64_t *const W = who[k].data(); float *const V = cover[k].data();
     for (int i = 0; i <= rows + 1; i++) l.next[i] = i;
     int left = rows, r0 = rows; size_t n = 0;     // (latest first, so the row only goes down)
     for (int64_t i = g.noteAfter(l.see, k, to) - 1; i >= a && left > 0; i--) {
@@ -103,22 +122,64 @@ void Trail::cull(Lane &l, int k, int from, int to) {
         int r1 = r0 + 1;
         if (r1 < rows && rowAt[std::min(rows, r1 + 8)] <= e) { int lo = std::min(rows, r1 + 8), hi = rows + 1; while (hi - lo > 1) { const int m = (lo + hi) / 2; if (rowAt[m] <= e) lo = m; else hi = m; } r1 = lo; }
         while (r1 < rows && rowAt[r1 + 1] <= e) r1++;
-        r1 = std::min(rows, r1); int r = l.root(r0); if (r >= r1) continue;
+        r1 = std::min(rows, r1);
+        if (far_ >= 0 && r1 > far_) {
+            // (a row begun or ended in counts by its part, and all who are in it count; one that is full needs no more)
+            for (int q = std::max(far_, r0); q < r1; q++) {
+                if (l.next[q] != q && V[q] >= 1) { q = l.root(q) - 1; continue; }
+                const int64_t s0 = rowAt[q], s1 = rowAt[q + 1]; if (l.next[q] == q) W[q] = i;
+                V[q] = std::min(1.f, V[q] + (float)(std::min<int64_t>(e, s1) - std::max<int64_t>(b, s0)) / (s1 - s0));
+            }
+        }
+        int r = l.root(r0); if (r >= r1) continue;
         while (r < r1) { l.next[r] = r + 1; left--; r = l.root(r + 1); }
+        if (far_ >= 0 && r0 >= far_) continue;      // (drawn with its bin)
         if (n == found.size()) found.resize(n * 2);
         found[n++] = i;
     }
     kept[k] = (int)n;
 }
+static uint32_t faint(uint32_t c, float a) { return (uint32_t)clampTo(a * 255) << 24 | (uint32_t)clampTo((c >> 16 & 255) * a) << 16 | clampTo((c >> 8 & 255) * a) << 8 | clampTo((c & 255) * a); }
+/// What of the key lies in the far rows, as strips from the middle of one bin to the next; colours are times their cover.
+void Trail::distance(int k, Lane &l, Mesh &m, int64_t now, double unit, double zFar, const TrailSettings &s, const std::vector<Tint> &tints, float camX, bool sides, float xa, float xb) {
+    const int64_t *const W = who[k].data(); const float *const V = cover[k].data(); const int U = song->unit, n = (rows - far_) / 4; if ((int)l.bins.size() < n * 5) l.bins.resize(n * 5 + 64);
+    float *B = l.bins.data(); const float add = sides ? (s.lightShade ? 0.2f : -0.3f) * 255 : 0, side = (xa + xb) / 2 < camX ? xb : xa, high = xb - xa; const double fade = zFar * 0.85; bool any = false;
+    const auto packed = [B](int i) { const float *p = B + i * 5; return (uint32_t)clampTo(p[3] * 255) << 24 | (uint32_t)clampTo(p[2]) << 16 | clampTo(p[1]) << 8 | clampTo(p[0]); };
+    for (int i = 0; i < n; i++) {
+        float r = 0, q = 0, b = 0, a = 0; const int o = far_ + i * 4;
+        for (int j = o; j < o + 4; j++) if (V[j] > 0) { const int c = tints[l.see[W[j]].color].primary; const float f = V[j] / 4; r += f * (c >> 16 & 255); q += f * (c >> 8 & 255); b += f * (c & 255); a += f; }
+        const double z = ((rowAt[o] + rowAt[o + 4]) * 0.5 * U - now) / unit;
+        if (add != 0) { r = std::max(0.f, std::min(255 * a, r + add * a)); q = std::max(0.f, std::min(255 * a, q + add * a)); b = std::max(0.f, std::min(255 * a, b + add * a)); }
+        const float f = z > fade ? (float)std::max(0.0, (zFar - z) / (zFar - fade)) : 1; float *p = B + i * 5; p[0] = r * f; p[1] = q * f; p[2] = b * f; p[3] = a * f; p[4] = (float)std::min(zFar, z); any |= a > 0;
+    }
+    if (!any) return;
+    float z0 = (float)zEdge; uint32_t c0 = packed(0);
+    for (int i = 0; i <= n; i++) {
+        while (i > 0 && i + 1 < n && packed(i) == c0 && packed(i + 1) == c0) i++;        // (one long strip where nothing changes)
+        const float z = i < n ? B[i * 5 + 4] : (float)zFar; const uint32_t c = packed(std::min(i, n - 1));
+        if ((c0 >> 24 | c >> 24) != 0 && z > z0) {
+            const float top[] = { xb, 0, z0, xb, 0, z, xa, 0, z, xa, 0, z0 }, wall[] = { side, 0, z0, side, 0, z, side, -high, z, side, -high, z0 }; face(m, sides ? wall : top, c0);
+            m.abgr[m.n * 4 - 3] = m.abgr[m.n * 4 - 2] = c;
+        }
+        z0 = z; c0 = c;
+    }
+    // (the boxes' near ends, where they can still be told from their tops)
+    if (sides) for (int r = rows - 1; r >= far_; r--) if (V[r] > 0 && (r == far_ || V[r - 1] == 0)) {
+        const Note &o = l.see[W[r]]; const uint32_t c = col(tints[o.color].primary, -0.2f); const float z = (float)(((int64_t)o.start * U - now) / unit); if (z < zEdge || z > fade) continue;
+        const double seen = high / (z + rowS) * rowK * 0.75; if (seen < 1) continue;
+        const float p[] = { xb, -high, z, xb, 0, z, xa, 0, z, xa, -high, z }; face(m, p, faint(c, (float)std::min(1.0, seen - 1) * std::min(1.f, V[r] * 2)));
+    }
+}
 /// Key k's notes that can be seen; sides: the boxes' sides and near ends, else their tops.
 void Trail::lane(int part, int k, int64_t now, double unit, double zBack, double zFar, const TrailSettings &s, const std::vector<Tint> &tints, float camX, bool sides) {
     const Song &g = *song; if (g.keyAt[k + 1] == g.keyAt[k]) return;
-    Lane &l = lanes[part]; Mesh &m = notes[part]; const int U = g.unit; const int from = (int)std::max(-1.0, std::floor((now + zBack * unit) / U)), to = (int)std::min(INT_MAX - 1.0, std::floor((now + zFar * unit) / U));
+    Lane &l = lanes[part]; Mesh &m = notes[part]; const int U = g.unit; const int from = (int)std::max(-1.0, std::floor((now + zBack * unit) / U)), to = (int)std::min(INT_MAX - 1.0, far_ >= 0 ? (double)rowAt[rows] : std::floor((now + zFar * unit) / U));
     if (to < 0 || g.blockPeak[g.blockAt[k + 1] - 1] < from) return;
     if (sides || kept[k] < 0) cull(l, k, from, to);
     const int n = kept[k]; const float full = wd[k], wide = (float)(full * s.noteWidth), x = x0[k] - 0.5f + (full - wide) / 2;
+    if (far_ >= 0) distance(k, l, m, now, unit, zFar, s, tints, camX, sides, x, x + wide);
     for (int j = 0; j < n; j++) {
-        const Note &o = l.see[keep[k][sides ? j : n - 1 - j]]; const int e = o.end, b = o.start, rgb = tints[o.color].primary; float z1 = (float)std::min(zFar * 1.5, ((int64_t)e * U - now) / unit), z2 = (float)(((int64_t)b * U - now) / unit), xa = x, xb = x + wide, shade = 0;
+        const Note &o = l.see[keep[k][sides ? j : n - 1 - j]]; const int e = o.end, b = o.start, rgb = tints[o.color].primary; float z1 = (float)std::min(far_ >= 0 ? zEdge : zFar * 1.5, ((int64_t)e * U - now) / unit), z2 = (float)(((int64_t)b * U - now) / unit), xa = x, xb = x + wide, shade = 0;
         if (s.clip) { z1 = std::max(0.f, z1); z2 = std::max(0.f, z2); }
         if ((int64_t)b * U < now && (int64_t)e * U > now) { const float f = (float)fade(b, e, now, U); if (s.changeTint) shade = f * 0.7f; if (s.changeSize) { xa -= wide * 0.3f * f; xb += wide * 0.3f * f; } }
         if (!sides) { const float p[] = { xb, 0, z2, xb, 0, z1, xa, 0, z1, xa, 0, z2 }; face(m, p, col(rgb, shade)); continue; }

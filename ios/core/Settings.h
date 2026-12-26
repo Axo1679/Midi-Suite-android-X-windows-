@@ -8,15 +8,16 @@ struct Settings {
     ViewSettings view; TrailSettings trail; GraphSettings graphs; SynthSettings synth;
     int stats = 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7, statCorner = 0, statPx = 12; bool statBack = true, statShadow = true;
     bool prerender = true, degrade = true, collapse = false, velFloor = false; int ahead = 10, minVel = 20;
-    bool lightTheme = false, keepToolbar = false, startPaused = false; double skipSecs = 5;
+    bool glass = true, lightTheme = false, keepToolbar = false, startPaused = false; double skipSecs = 5;
     int ssPfa = 2, ssTrail = 2; enum { SCREEN, LIMIT, UNLIMITED, FPS_MOST = 1000 }; int fpsMode = SCREEN, fpsLimit = 60, paging = 0;
     double volume = 1; bool mute = false; bool sinc = false, preload = false, autoLoad = true; int sincPoints = 8; double knob = 1;
+    int vidW = 1920, vidH = 1080, vidFps = 60, vidRate = 30, vidSsaa = 0; bool vidHevc = false, vidStats = true, memClose = false;      // (vidRate: megabits a second; vidSsaa 0: as on the screen)
     Settings();
     template <class F> void own(F f) {
         f("stats", stats); f("statCorner", statCorner); f("statPx", statPx); f("statBack", statBack); f("statShadow", statShadow); f("prerender", prerender); f("degrade", degrade); f("collapse", collapse); f("velFloor", velFloor); f("ahead", ahead); f("minVel", minVel);
-        f("light", lightTheme); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);
-        f("paging", paging); f("autoLoad", autoLoad); f("sinc", sinc); f("preload", preload); f("sincPoints", sincPoints); f("knob", knob);
-        SynthSettings &s = synth; f("rate", s.rate); f("voices", s.voices); f("threads", s.threads); f("maxCpu", s.maxCpu); f("effects", s.effects); f("mono", s.mono); f("noFade", s.noFade); f("rampIn", s.rampIn); f("linAttMod", s.linAttMod); f("linDecVol", s.linDecVol);
+        f("light", lightTheme); f("glass", glass); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);
+        f("paging", paging); f("autoLoad", autoLoad); f("sinc", sinc); f("preload", preload); f("sincPoints", sincPoints); f("knob", knob); f("vidW", vidW); f("vidH", vidH); f("vidFps", vidFps); f("vidRate", vidRate); f("vidSsaa", vidSsaa); f("vidHevc", vidHevc); f("vidStats", vidStats); f("memClose", memClose);
+        SynthSettings &s = synth; f("rate", s.rate); f("voices", s.voices); f("threads", s.threads); f("maxCpu", s.maxCpu); f("nps", s.nps); f("effects", s.effects); f("mono", s.mono); f("noFade", s.noFade); f("rampIn", s.rampIn); f("linAttMod", s.linAttMod); f("linDecVol", s.linDecVol);
         f("noGenLimits", s.noGenLimits); f("oldestOff", s.oldestOff); f("limit88", s.limit88); f("keepMode", s.keepMode); f("fullVelocity", s.fullVelocity); f("ignoreAll", s.ignoreAll); f("ignoreNotes", s.ignoreNotes); f("ignoreLo", s.ignoreLo); f("ignoreHi", s.ignoreHi);
         f("overrideLength", s.overrideLength); f("length", s.length); f("delayOff", s.delayOff); f("offDelay", s.offDelay); f("transpose", s.transpose); f("cents", s.cents); f("reverb", s.reverb); f("chorus", s.chorus); f("limiter", s.limiter);
     }
@@ -29,7 +30,7 @@ struct Settings {
 /// 12.5, without zeros at its end.
 std::string decimal(double v, int most);
 struct Stats {
-    static const int LINES = 13; static const char *const LABELS[LINES], *const NAMES[LINES];
+    static const int LINES = 14; static const char *const LABELS[LINES], *const NAMES[LINES];
     static std::string clock(int64_t us);
     static void values(std::string *v, const Song &s, int64_t t, double fps);
     /// The box's height: 16 of its pixels a line, and 6.

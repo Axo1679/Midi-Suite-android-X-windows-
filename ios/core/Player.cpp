@@ -22,7 +22,13 @@ bool Player::setPaused(bool p) {
     if (startOutput()) return true;
     std::lock_guard<std::mutex> l(m); paused_ = true; stopped = true; return false;
 }
-void Player::jump(int64_t us) { epoch++; dead = made.load(); restart = true; nextUs = shown = us; go.notify_all(); }
+void Player::jump(int64_t us) { epoch++; dead = made.load(); restart = true; soft = false; nextUs = shown = us; go.notify_all(); }
+void Player::refresh() {
+    std::lock_guard<std::mutex> l(m); const uint64_t stay = (uint64_t)std::ceil(0.5 * rate / N), from = std::max(taken.load(), dead.load()), n = made;
+    if (closed || n <= from + stay + 1) return;
+    const Block &x = ring[(from + stay) % ring.size()], &e = ring[(from + stay - 1) % ring.size()]; oldL.assign(x.l, x.l + N); oldR.assign(x.r, x.r + N);
+    nextUs = e.us + (int64_t)std::llround(N * 1e6 / rate * e.speed); made = from + stay; restart = soft = true; go.notify_all();     // (the output is far from what is taken back)
+}
 void Player::seek(int64_t us) { std::lock_guard<std::mutex> l(m); jump(std::max(startUs(), std::min(us, endUs()))); }
 void Player::setSpeed(double s) { const int64_t t = time(); std::lock_guard<std::mutex> l(m); if (s == speed) return; speed = s; jump(t); }
 
@@ -66,7 +72,7 @@ void Player::pull(float *l, float *r, int frames, double when) {
 // ------------------------------------------------------------------ making the sound
 
 void Player::make() {
-    Events ev(song); std::vector<int> last(16 * 128, -1); std::vector<float> l(N), r(N); int64_t us = 0; double frac = 0, sp = 1;
+    Events ev(song); std::vector<int> last(16 * 128, -1); std::vector<float> l(N), r(N); int64_t us = 0, to0 = 0; double frac = 0, sp = 1; int lead = 0; std::vector<float> fl, fr;       // (lead: blocks made only for the notes that sound on from before)
     while (true) {
         bool fresh = false;
         {
@@ -77,12 +83,15 @@ void Player::make() {
                 if (made - taken < ring.size() && (restart || us <= endUs() + 4000000)) break;
                 go.wait_for(k, std::chrono::milliseconds(stopped ? 500 : 5));
             }
-            if (restart) { restart = false; fresh = true; us = nextUs; frac = 0; sp = speed; }
+            if (restart) {
+                restart = false; fresh = true; us = nextUs; frac = 0; sp = speed; lead = 0; fl.clear();
+                if (soft) { soft = false; to0 = us; lead = (int)(std::min(3.0, 0.25 / std::max(0.02, synth.load())) * rate / N); us = std::max(startUs(), us - (int64_t)(lead * N * 1e6 / rate * sp)); fl.swap(oldL); fr.swap(oldR); }
+            }
         }
         at.clear(); msg.clear();
         if (fresh) { ev.seek(us); chase(ev); std::fill(last.begin(), last.end(), -1); }
         ease();
-        const double len = N * 1e6 / rate * sp; const int64_t to = us + (int64_t)(len + frac); const int unit = song->unit;
+        const double len = N * 1e6 / rate * sp; const int64_t to = lead == 1 ? to0 : us + (int64_t)(len + frac); const int unit = song->unit;
         const int cut = std::max(minVelocity.load(), (int)((degraded - 0.5) * 60)); const bool col = collapse || degraded > 0.3;       // (voices go first, notes only when that is not enough)
         for (; ev.more(); ev.next()) {
             const int64_t t = ev.time * (int64_t)unit; if (t >= to) break;
@@ -95,6 +104,8 @@ void Player::make() {
             add((int)std::max(0.0, std::min(N - 1.0, (t - us) * 1e-6 * rate / sp)), x);
         }
         synth.render(at.data(), msg.data(), (int)at.size(), l.data(), r.data(), N);
+        if (lead > 0) { lead--; frac = lead == 0 ? 0 : us + len + frac - to; us = to; continue; }
+        if (!fl.empty()) { for (int i = 0; i < N; i++) { const float w = (i + 1.f) / N; l[i] = fl[i] + (l[i] - fl[i]) * w; r[i] = fr[i] + (r[i] - fr[i]) * w; } fl.clear(); }
         {
             std::lock_guard<std::mutex> k(m); if (closed) return;
             if (!restart) {

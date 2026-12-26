@@ -21,6 +21,7 @@ static void smooth() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
+static const char *const THROUGH = "attribute vec2 p; attribute vec2 u; varying highp vec2 t; void main() { t = u; gl_Position = vec4(p, 0.0, 1.0); }";
 Painter::Painter(const u8 *aura, Graphs::Ruler r) : graphs(std::move(r)), idx(BATCH * 6), uv(BATCH * 8) {
     for (int i = 0; i < BATCH; i++) { const int v = i * 4, o[] = { 0, 1, 2, 0, 2, 3 }; for (int k = 0; k < 6; k++) idx[i * 6 + k] = (uint16_t)(v + o[k]); const float t[] = { 0, 0, 1, 0, 1, 1, 0, 1 }; memcpy(&uv[i * 8], t, sizeof t); }
     prog = program("attribute vec2 p; attribute vec4 c; uniform vec2 s; varying mediump vec4 v; void main() { v = c; gl_Position = vec4(p.x * s.x - 1.0, 1.0 - p.y * s.y, 0.0, 1.0); }", "precision mediump float; varying mediump vec4 v; void main() { gl_FragColor = v; }");
@@ -34,23 +35,25 @@ void Painter::unseen(int w, int h, Scene *s, Trail *t, const Song *song, int64_t
     if (spare.w != w || spare.h != h) { spare.free(); if (!spare.make(w, h)) return; }
     frame(spare.id, w, h, s, t, song, time, density, set, ssaa); glFinish();
 }
-Painter::~Painter() { big.free(); spare.free(); glDeleteTextures(1, &ring); for (unsigned p : programs) glDeleteProgram(p); }
+Painter::~Painter() { big.free(); spare.free(); glDeleteTextures(1, &ring); if (photo) glDeleteTextures(1, &photo); for (unsigned p : programs) glDeleteProgram(p); }
 
 void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa) {
-    int n = 1;
+    int n = 1, W = w, H = h;
     if (song) for (n = std::max(1, std::min(+MOST, ssaa)); n > 1; n--) {
         if (w == limW && h == limH && n > lim) continue;
-        if (big.w != w * n || big.h != h * n) { big.free(); big.make(w * n, h * n); }
+        if (!room) { GLint a = 0, b = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &a); glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &b); room = std::max(64, std::min(a, b)); }
+        const int top = most ? std::min(room, most) : room; const double f = std::min((double)n, std::min((double)top / w, (double)top / h)); if (f < 1.2) { n = 1; break; }     // (as much finer as there is room for)
+        W = (int)(w * f); H = (int)(h * f); if (big.w != W || big.h != H) { big.free(); big.make(W, H); }
         if (big.id) break;
         limW = w; limH = h; lim = n - 1;        // (for this size, more than lim does not work)
     }
-    if (n == 1) big.free();
-    used = n; glBindFramebuffer(GL_FRAMEBUFFER, n > 1 ? big.id : target); glViewport(0, 0, w * n, h * n); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    if (n == 1) { big.free(); W = w; H = h; }
+    used = n; finer = (double)W / w; glBindFramebuffer(GL_FRAMEBUFFER, n > 1 ? big.id : target); glViewport(0, 0, W, H); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     if (song) {
-        if (set.trail.on && t) trail(*t, set, w, h, time);      // (what is too small to be seen is left out by the size it is shown at)
+        if (set.trail.on && t) { behind(w, h, (float)set.trail.picLight / 100); trail(*t, set, w, h, time); }      // (what is too small to be seen is left out by the size it is shown at)
         else if (s) { s->build(q, set.view, w * n, h * n, n, time); quads(w * n, h * n); }
     }
-    if (n > 1) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); mean(n); }
+    if (n > 1) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); if (W == w * n && H == h * n) mean(n); else shrink(finer); }
     if (song && set.graphs.on) { Stats::graphs(graphs, set, *song, time, w, h, density); plots(w, h); }
 }
 static void draw(int parts, const float *p, const uint32_t *c) {
@@ -100,12 +103,51 @@ void Painter::mean(int n) {
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, idx.data()); glDisableVertexAttribArray(POS); glDisableVertexAttribArray(UV);
 }
 
+/// The same where it is not a whole number of pixels to one: 4 x 4 places spread over what a pixel covers.
+void Painter::shrink(double f) {
+    if (!free_) {
+        std::string b = "precision highp float; varying highp vec2 t; uniform sampler2D photo; uniform vec2 one; void main() { vec3 c = vec3(0.0);"; char s[120];
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { snprintf(s, sizeof s, " c += texture2D(photo, t + one * vec2(%.3f, %.3f)).rgb;", (x + 0.5) / 4 - 0.5, (y + 0.5) / 4 - 0.5); b += s; }
+        free_ = program(THROUGH, (b + " gl_FragColor = vec4(c / 16.0, 1.0); }").c_str());
+    }
+    glUseProgram(free_); glUniform2f(glGetUniformLocation(free_, "one"), (float)(f / big.w), (float)(f / big.h)); sheet(free_, big.texture, 1, -1, 1);
+}
+
 // ------------------------------------------------------------------ the 3D view
 
+void Painter::picture(int w, int h, const u8 *rgba) {
+    if (photo) { glDeleteTextures(1, &photo); photo = 0; }
+    if (w < 1 || h < 1) return;
+    photoW = w; photoH = h; glGenTextures(1, &photo); glBindTexture(GL_TEXTURE_2D, photo); smooth(); glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+}
+/// A texture from -x to x across and from y0 (its first row) to y1.
+void Painter::sheet(unsigned p, unsigned texture, float x, float y0, float y1) {
+    const float at[] = { -x, y0, x, y0, x, y1, -x, y1 }; glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texture); glUseProgram(p);
+    glEnableVertexAttribArray(POS); glEnableVertexAttribArray(UV); glVertexAttribPointer(POS, 2, GL_FLOAT, GL_FALSE, 0, at); glVertexAttribPointer(UV, 2, GL_FLOAT, GL_FALSE, 0, uv.data());
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, idx.data()); glDisableVertexAttribArray(POS); glDisableVertexAttribArray(UV);
+}
+/// The user's picture, as large as it takes to fill the frame.
+void Painter::behind(int w, int h, float light) {
+    if (!photo) return;
+    if (!photoProg) photoProg = program(THROUGH, "precision mediump float; varying highp vec2 t; uniform sampler2D photo; uniform float light; void main() { gl_FragColor = vec4(texture2D(photo, t).rgb * light, 1.0); }");
+    const float a = photoW * (float)h / (photoH * (float)w), y = std::max(1.f, 1 / a); glUseProgram(photoProg); glUniform1f(glGetUniformLocation(photoProg, "light"), light); sheet(photoProg, photo, std::max(1.f, a), y, -y);
+}
+bool Painter::grab(u8 *to, size_t stride, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa) {
+    if (spare.w != w || spare.h != h) { spare.free(); if (!spare.make(w, h)) return false; }
+    frame(spare.id, w, h, s, t, song, time, density, set, ssaa); row.resize((size_t)w * h * 4); glPixelStorei(GL_PACK_ALIGNMENT, 1); while (glGetError() != GL_NO_ERROR) { /* an old one */ }
+    bool turned = true; glReadPixels(0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, row.data()); if (glGetError() != GL_NO_ERROR) { turned = false; glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, row.data()); }        // (0x80E1: blue first)
+    for (int y = 0; y < h; y++) {
+        const u8 *a = row.data() + (size_t)(h - 1 - y) * w * 4; u8 *b = to + y * stride; if (turned) { memcpy(b, a, (size_t)w * 4); continue; }
+        for (int x = 0; x < w; x++, a += 4, b += 4) { b[0] = a[2]; b[1] = a[1]; b[2] = a[0]; b[3] = a[3]; }
+    }
+    return true;
+}
 void Painter::trail(Trail &t, const Settings &set, int w, int h, int64_t time) {
     t.build(set.trail, set.view, w, h, time); const float strength = (float)set.trail.auraStrength;
     glDepthMask(GL_TRUE); glClear(GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS);       // (the notes in their order; the keyboard by depth)
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);        // (the far ones are see-through where there are gaps between them)
     for (const Mesh &m : t.notes) mesh(m, t.camera, 0);
+    glDisable(GL_BLEND);
     if (t.auraFirst) glow(t, strength);
     glDepthFunc(GL_LESS); mesh(t.keys, t.camera, 0);
     if (!t.auraFirst) { glDepthFunc(GL_ALWAYS); glow(t, strength); }

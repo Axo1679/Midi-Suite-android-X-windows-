@@ -4,7 +4,11 @@
 
 /// The picture, drawn with OpenGL ES.
 @interface Picture : UIView
-@property(nonatomic) double fps;
+@property(nonatomic) double fps, gpu;       // (gpu: the share of the time the graphics chip is at work for these pictures, in percent)
+/// How much finer the picture is drawn just now than it is shown.
+- (double)finer;
+/// The picture behind the 3D view is another now.
+- (void)photo;
 /// Points to pixels of the picture.
 @property(nonatomic) CGFloat scale;
 - (void)song:(std::shared_ptr<Song>)s;
@@ -28,6 +32,9 @@
 - (void)seen;
 - (void)heard:(BOOL)restart;
 - (void)rebuild;
+- (void)photo;
+- (void)choosePhoto:(UIView *)at;
+- (double)finer;
 - (void)closePrefs;
 - (void)away:(BOOL)away;
 - (int)screenRate;
@@ -53,6 +60,13 @@
 @property(nonatomic) BOOL restart, theme;
 @end
 void saveSettings(void);
+/// This app's memory, in bytes.
+int64_t ownMemory(void);
+/// What the loading window shows; status: said instead of the stage's name.
+@interface LoadPic : UIView
+- (instancetype)initWith:(std::shared_ptr<Loading>)l title:(NSString *)t;
+@property(nonatomic, copy) NSString *status;
+@end
 /// A see-through black cover with a box in its middle.
 @interface Cover : UIView
 - (instancetype)initWith:(Column *)c width:(CGFloat)w;

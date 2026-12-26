@@ -143,8 +143,9 @@ int64_t Song::usOf(int64_t tick, size_t &i) const {
 }
 std::shared_ptr<Song> Song::load(const std::string &path, const std::string &tmp, const Told &t) {
     try {
+        if (t.how) t.how->begin(Loading::READ, 0);
         Found f = unpackSong(path, tmp, t); auto s = std::make_shared<Song>(); s->name = f.name; s->file = f.file;
-        Told u = t; if (!u.at) u.at = [](const std::string &, int) { return true; };
+        Told u = t; if (!u.at) u.at = [](const std::string &, int) { return true; }; if (!u.how) u.how = std::make_shared<Loading>();
         s->read(u, tmp); return s;
     } catch (const std::bad_alloc &) { throw Fail("There is not enough free memory to open this song. Close other apps and try again."); }
     catch (const std::length_error &) { throw Fail("There is not enough free memory to open this song. Close other apps and try again."); }
@@ -159,6 +160,7 @@ void Song::read(const Told &t, const std::string &tmp) {
     for (int64_t pos = 8 + std::max<int64_t>(6, be32(d + 4)); pos + 8 <= size; ) { u8 h[8]; if (file->read(pos, h, 8) < 8) break; const int64_t end = std::min(pos + 8 + be32(h + 4), size); if (!memcmp(h, "MTrk", 4)) spans.push_back({ pos + 8, end, {} }); pos = end; }
     tracks = (int)spans.size();
     if (!tracks) throw Fail("This MIDI file has no tracks.");
+    Loading &how = *t.how; how.tracks = tracks; how.unpacked = 0;
 
     // --- a file that is small beside the memory is read into it at once
     std::mutex m; std::atomic<bool> stop{false}; std::exception_ptr bad; const std::thread::id me = std::this_thread::get_id();
@@ -171,30 +173,31 @@ void Song::read(const Told &t, const std::string &tmp) {
     };
     std::string reading = "Loading notes"; const std::string counting = "Counting notes", loading = "Reading the file"; std::atomic<int64_t> done{0};
     if (paging != ALWAYS && size <= std::min<int64_t>(memory / 4, 512LL << 20)) {
-        whole.resize((size_t)size); const int64_t piece = 8 << 20;
-        each((int)((size + piece - 1) / piece), [&](int i) { const int64_t at = i * piece, n = std::min(piece, size - at); if (file->read(at, whole.data() + at, n) < n) throw Fail("The file could not be read."); say(loading, done += n, size); });
+        whole.resize((size_t)size); const int64_t piece = 8 << 20; how.begin(Loading::READ, size);
+        each((int)((size + piece - 1) / piece), [&](int i) { const int64_t at = i * piece, n = std::min(piece, size - at); if (file->read(at, whole.data() + at, n) < n) throw Fail("The file could not be read."); how.done[Loading::READ] += n; say(loading, done += n, size); });
     }
 
     // --- pass 1, the tracks side by side: counts, the tempos, and places where the reading can be taken up: a track's first
     // event in each cell of some ticks (more ticks when they become too many)
     struct Change { int64_t tick; int track, type, value; }; struct Place { int64_t cell, pos, tick, events; int running; }; struct Counts { int64_t events = 0, key[128] = {}; };
-    std::vector<Change> changes; std::vector<uint16_t> used(tracks); std::vector<std::vector<Place>> places(tracks); std::vector<int> grain(tracks); Counts all; int64_t lastTick = 0; done = 0;
+    std::vector<Change> changes; std::vector<uint16_t> used(tracks); std::vector<std::vector<Place>> places(tracks); std::vector<int> grain(tracks); Counts all; int64_t lastTick = 0; done = 0; how.end(Loading::READ); how.begin(Loading::COUNT, size); std::atomic<int64_t> &read = how.done[Loading::COUNT];
     const size_t most = (size_t)std::max(32, std::min(4096, 600000 / tracks)); std::vector<int> order(tracks); for (int i = 0; i < tracks; i++) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return spans[a].to - spans[a].from > spans[b].to - spans[b].from; });        // (the longest first, so none is left to the end)
     each(tracks, [&](int o) {
-        const int i = order[o]; Events::Track k(*this, spans[i].from, spans[i].to, 1 << 20); Counts c; std::vector<Change> mine; std::vector<Place> &pl = places[i]; uint16_t u = 0; int g = 0; int64_t was = spans[i].from, told = 0;
+        const int i = order[o]; Events::Track k(*this, spans[i].from, spans[i].to, 1 << 20); Counts c; std::vector<Change> mine; std::vector<Place> &pl = places[i]; uint16_t u = 0; int g = 0; int64_t was = spans[i].from, told = 0, sang = 0; const auto sing = [&] { int64_t n = 0; for (int64_t x : c.key) n += x; how.notes += n - sang; sang = n; };
         bool more = k.delta();
         while (more) {
             if (pl.size() >= most) { size_t n = 0; g++; for (const Place &p : pl) if (n == 0 || pl[n - 1].cell != p.cell >> 1) { pl[n] = p; pl[n++].cell >>= 1; } pl.resize(n); }
             const int64_t cell = k.tick >> g; if (pl.empty() || pl.back().cell != cell) pl.push_back({ cell, k.pos(), k.tick, c.events, k.running });
             more = run(k, (cell + 1) << g, [&](int st, int d1, int d2, int64_t) { c.events++; if ((st & 0xF0) == 0x90 && d2 > 0) { c.key[d1]++; u |= (uint16_t)(1 << (st & 15)); } }, [&](int type, int value, int64_t tick) { mine.push_back({ tick, i, type, value }); });
-            if (c.events - told > 200000) { told = c.events; const int64_t p = k.pos(); say(counting, done += p - was, size); was = p; if (stop) return; }
+            if (c.events - told > 200000) { how.events += c.events - told; told = c.events; sing(); const int64_t p = k.pos(); say(counting, read += p - was, size); was = p; if (stop) return; }
         }
-        say(counting, done += spans[i].to - was, size);
+        say(counting, read += spans[i].to - was, size); how.events += c.events - told; sing(); how.tracksDone++;
         std::lock_guard<std::mutex> l(m); grain[i] = g; pl.push_back({ INT64_MAX, -1, 0, c.events, 0 });
         all.events += c.events; for (int x = 0; x < 128; x++) all.key[x] += c.key[x];
         used[i] = u; lastTick = std::max(lastTick, k.tick); changes.insert(changes.end(), mine.begin(), mine.end());
     });
+    how.end(Loading::COUNT); how.begin(Loading::MERGE, 3);
     for (int i = 0; i < tracks; i++) for (int c = 0; c < 16; c++) if (used[i] >> c & 1) spans[i].color[c] = colors++;
     std::stable_sort(changes.begin(), changes.end(), [](const Change &a, const Change &b) { return a.tick != b.tick ? a.tick < b.tick : a.track < b.track; });
     tempoTick.assign(1, 0); tempoUs.assign(1, 0); tempo.assign(1, 500000); tempoSum.assign(1, 0); size_t ti = 0;
@@ -211,9 +214,10 @@ void Song::read(const Told &t, const std::string &tmp) {
         if (all.key[k] > INT_MAX - 16) throw Fail("This song has over two billion notes on one key, more than can be opened.");
     }
     notes = keyAt[128]; events = all.events; if (!notes) { minNote = 21; maxNote = 108; }
-    const bool out = paging == ALWAYS || (paging == AUTO && notes * (int64_t)sizeof(Note) > memory); if (out) reading = "Loading notes (page file, " + sizeText(notes * (int64_t)sizeof(Note)) + ")";
+    const bool out = paging == ALWAYS || (paging == AUTO && notes * (int64_t)sizeof(Note) > memory); how.done[Loading::MERGE] = 1; if (out) how.paged = notes * (int64_t)sizeof(Note); if (out) reading = "Loading notes (page file, " + sizeText(notes * (int64_t)sizeof(Note)) + ")";
     try { note.reset(new Notes(notes, tmp, out ? -1 : INT64_MAX)); } catch (const std::bad_alloc &) { throw Fail("The " + ::count(notes) + " notes of this song need " + sizeText(notes * (int64_t)sizeof(Note)) + " of memory, more than there is. Turn the page file on in Preferences > Interface."); }
 
+    how.done[Loading::MERGE] = 2;
     // --- the song cut into slices of time with about as many events each, at the start of cells
     int coarse = 0; for (int g : grain) coarse = std::max(coarse, g);
     std::vector<std::pair<int64_t, int64_t>> cells;
@@ -221,6 +225,7 @@ void Song::read(const Told &t, const std::string &tmp) {
     std::sort(cells.begin(), cells.end()); const int64_t load = std::max<int64_t>(40000, std::min<int64_t>(300000, events / (cores * 8))); std::vector<int64_t> cut; int64_t in = 0;
     for (size_t i = 0; i < cells.size(); ) { const int64_t c = cells[i].first; int64_t n = 0; for (; i < cells.size() && cells[i].first == c; i++) n += cells[i].second; if (cut.empty() || (in >= load) || (in > load / 2 && n > load)) { cut.push_back(c); in = 0; } in += n; }
     std::vector<std::pair<int64_t, int64_t>>().swap(cells); const int slices = (int)cut.size(); cut.push_back(INT64_MAX);
+    how.end(Loading::MERGE); how.begin(Loading::BUILD, std::max<int64_t>(1, events)); how.begin(Loading::PAIR, std::max<int64_t>(1, events)); std::atomic<int> built{0};
 
     // --- pass 2, the slices side by side: each pairs and sorts its own notes, then in turn they are put in place
     while (notes >> shift > 8000000) shift++;
@@ -265,6 +270,7 @@ void Song::read(const Told &t, const std::string &tmp) {
             }, [](int, int, int64_t) {});
             for (int c : w.touched) { const size_t z = w.left.size(); for (int32_t h = head[c]; h >= 0; ) { Own &x = w.n[(size_t)h]; w.left.push_back({ tr * 16 + (c >> 7), (uint32_t)h, 0 }); h = -2 - x.end; } std::reverse(w.left.begin() + z, w.left.end()); for (size_t y = z; y < w.left.size(); y++) w.n[w.left[y].i].end = OPEN + (int32_t)y; head[c] = -1; } w.touched.clear();
         }
+        how.done[Loading::BUILD] += evs; if (++built == slices) how.end(Loading::BUILD);
         // --- by key, then tick, then track: sorted from the lowest digit up
         const size_t nn = used; w.n.resize(nn); w.b.resize(nn);
         if (nn && first > from) { uint32_t low = UINT32_MAX; for (const Own &x : w.n) low = std::min(low, x.off); int64_t v = from + low, was = first; if (wide) v = *std::min_element(w.tick.begin(), w.tick.end()); while (v < was && !first.compare_exchange_weak(was, v)) { } }
@@ -296,15 +302,17 @@ void Song::read(const Told &t, const std::string &tmp) {
         for (const Left &x : w.left) { auto &k = open[x.slot]; if (!k) { k.reset(new int32_t[128]); std::fill(k.get(), k.get() + 128, -1); } end[x.key][keyAt[x.key] + (int32_t)x.i].end = -2 - k[x.key]; k[x.key] = (int32_t)x.i; }
         for (int i = 0; i < bins; i++) { begun[bin0 + i] += w.begun[i]; ended[bin0 + i] += w.ended[i]; ccs[bin0 + i] += w.cc[i]; }
         for (int i = 0; i < 16 * 131; i++) if (w.set[i] >= 0) set[i] = w.set[i];
-        e += evs; turn++; l.unlock(); next.notify_all(); say(reading, e, events);
+        e += evs; turn++; l.unlock(); next.notify_all(); how.done[Loading::PAIR] += evs; say(reading, e, events);
         std::lock_guard<std::mutex> l2(m); idle.push_back(std::move(own));
     });
+    how.end(Loading::BUILD); how.end(Loading::PAIR); how.begin(Loading::FINISH, 1);
     for (size_t o = 0; o < open.size(); o++) if (open[o]) for (int key = 0; key < 128; key++) for (int32_t r = open[o][key]; r >= 0; ) { const int64_t i = keyAt[key] + r; Note &x = end[key][i]; r = -2 - x.end; x.end = x.start - 1; finish(key, i, x.end); }
     for (int k = 0; k < 128; k++) { int32_t peak = -1; for (int64_t b = blockAt[k]; b < blockAt[k + 1]; b++) blockPeak[b] = peak = std::max(peak, blockMax[b]); }
     ti = 0; firstNoteUs = first == INT64_MAX ? 0 : std::max<int64_t>(0, usOf(first, ti));
     for (int i = 1; i < n; i++) { begun[i] += begun[i - 1]; ended[i] += ended[i - 1]; ccs[i] += ccs[i - 1]; }
     maxNps_.resize(n); maxPoly_.resize(n); const int sec = std::max(1, 1000000 / bin);
     for (int i = 0; i < n; i++) { const int a = (int)(begun[i] - (i >= sec ? begun[i - sec] : 0)), p = (int)(begun[i] - ended[i]); maxNps_[i] = i ? std::max(maxNps_[i - 1], a) : a; maxPoly_[i] = i ? std::max(maxPoly_[i - 1], p) : p; }
+    how.end(Loading::FINISH);
 }
 
 // ------------------------------------------------------------------ the events, while playing

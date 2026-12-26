@@ -36,7 +36,7 @@ static std::string keyText(int k) { static const char *const N[] = { "C", "C#", 
 - (void)keyboard:(NSNotification *)n { const CGRect k = [self convertRect:[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil]; const CGFloat over = MAX(0, CGRectGetMaxY(_scroll.frame) - k.origin.y); _scroll.contentInset = _scroll.scrollIndicatorInsets = UIEdgeInsetsMake(0, 0, CGRectIsEmpty(k) ? 0 : over, 0); }
 - (void)layoutSubviews {
     [super layoutSubviews]; const CGFloat w = self.bounds.size.width, in = w - 20; const CGFloat h = [_tabs sizeThatFits:CGSizeMake(in, 1000)].height; _tabs.frame = CGRectMake(10, 8, in, h); const CGFloat y = h + 16;
-    _scroll.frame = CGRectMake(0, y, w, MAX(0, self.bounds.size.height - y)); const CGFloat p = MIN(in, 860), ph = [_page sizeThatFits:CGSizeMake(p, 1e6)].height; _page.frame = CGRectMake((w - p) / 2, 0, p, ph); _scroll.contentSize = CGSizeMake(w, ph);
+    _scroll.frame = CGRectMake(0, y, w, MAX(0, self.bounds.size.height - y)); const CGFloat p = MIN(in, 860), ph = [_page sizeThatFits:CGSizeMake(p, 1e6)].height; _page.frame = CGRectMake((w - p) / 2, 0, p, ph); _scroll.contentSize = CGSizeMake(w, ph + underBar());
 }
 - (void)page:(int)n { _now = MIN(2, n); if (n >= 3) _sub = MIN(5, n - 3); [self build]; _scroll.contentOffset = CGPointZero; }
 - (int)wanted { return _now == 0 ? FILES : _now == 1 ? BITS : IO_OF[_sub]; }

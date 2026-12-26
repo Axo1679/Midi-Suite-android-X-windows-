@@ -7,7 +7,7 @@ struct Look { UIColor *bg, *text, *dim, *btn, *btnDown, *btnLine, *field, *field
 Look &look();
 void setLook(bool light);
 /// The Combiner's look, and OmniMIDI's.
-void setCombinerLook(void); void setOmniLook(void);
+void setMemoryLook(void); void setCombinerLook(void); void setOmniLook(void);
 extern Settings S;
 NSString *ns(const std::string &s);
 UIColor *rgb(int c);
@@ -67,6 +67,10 @@ UIColor *rgb(int c);
 @interface Tall : UIView
 - (instancetype)initWith:(int)most value:(int)v name:(NSString *)name changed:(ToInt)c;
 @end
+/// Liquid Glass, from iPadOS 26 on, or blurred glass before it: a view to lie behind others.
+UIView *glass(CGFloat radius);
+/// How much of a page lies under the glass bar at the window's bottom; 0 without it.
+CGFloat underBar(void);
 UILabel *text(NSString *s);
 UILabel *note(NSString *s);
 UIViewController *front(void);

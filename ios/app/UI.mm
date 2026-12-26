@@ -1,4 +1,5 @@
 #import "UI.h"
+#include <objc/message.h>
 
 Settings S;
 static Look L;
@@ -11,7 +12,18 @@ void setLook(bool light) {
     else { L.bg = rgb(0x202020); L.text = rgb(0xFFFFFF); L.dim = rgb(0xB0B0B0); L.btn = rgb(0x333333); L.btnDown = rgb(0x505050); L.btnLine = rgb(0x6B6B6B); L.field = rgb(0x2B2B2B); L.fieldLine = rgb(0x6B6B6B); L.accent = rgb(0x4CC2FF); L.line = rgb(0x4A4A4A); }
 }
 void setOmniLook(void) { setLook(true); L.accent = rgb(0x0067C0); }
+void setMemoryLook(void) { setLook(false); L.bg = rgb(0x2B2B2B); L.field = rgb(0x202020); L.dim = rgb(0xC8C8C8); L.btnLine = rgb(0x555555); }
 void setCombinerLook(void) { setLook(false); L.bg = rgb(0); L.dim = rgb(0xA6A6A6); L.btnDown = rgb(0x666666); L.btnLine = rgb(0x333333); L.field = rgb(0); L.fieldLine = rgb(0x999999); L.accent = rgb(0x0078D7); L.line = rgb(0x3A3A3A); }
+UIView *glass(CGFloat radius) {
+    UIVisualEffect *e = nil; Class k = NSClassFromString(@"UIGlassEffect"); if (k) e = [k new]; const bool real = e != nil;
+    if (!e) e = [UIBlurEffect effectWithStyle:L.dark ? UIBlurEffectStyleDark : UIBlurEffectStyleExtraLight];
+    UIVisualEffectView *v = [[UIVisualEffectView alloc] initWithEffect:e]; v.userInteractionEnabled = NO; v.layer.cornerRadius = radius;
+    if (!real) { v.clipsToBounds = YES; v.layer.borderWidth = 0.5; v.layer.borderColor = [UIColor colorWithWhite:L.dark ? 1 : 0 alpha:0.18].CGColor; return v; }
+    // (its corners, by iPadOS 26's own way; not named here, so the app can still be built for iOS 10)
+    Class r = NSClassFromString(@"UICornerRadius"), c = NSClassFromString(@"UICornerConfiguration"); const SEL a = NSSelectorFromString(@"fixedRadius:"), b = NSSelectorFromString(@"configurationWithUniformRadius:"), to = NSSelectorFromString(@"setCornerConfiguration:");
+    if (r && c && [r respondsToSelector:a] && [c respondsToSelector:b] && [v respondsToSelector:to]) { id x = ((id (*)(id, SEL, CGFloat))objc_msgSend)(r, a, radius); id y = ((id (*)(id, SEL, id))objc_msgSend)(c, b, x); ((void (*)(id, SEL, id))objc_msgSend)(v, to, y); }
+    return v;
+}
 static CGFloat high(UIView *v, CGFloat w) { return ceil([v sizeThatFits:CGSizeMake(MAX(1, w), CGFLOAT_MAX)].height); }
 
 @implementation Column { NSMutableArray<UIView *> *_all; NSMutableArray<NSNumber *> *_gaps; }
@@ -69,7 +81,7 @@ static CGFloat high(UIView *v, CGFloat w) { return ceil([v sizeThatFits:CGSizeMa
 
 @implementation Group { UILabel *_title; }
 - (instancetype)initWith:(NSString *)title {
-    if ((self = [super initWithFrame:CGRectZero])) { self.pad = UIEdgeInsetsMake(10, 12, 12, 12); self.layer.borderWidth = 1; self.layer.borderColor = L.line.CGColor; _title = text(title); _title.font = [UIFont boldSystemFontOfSize:14]; _title.accessibilityTraits |= UIAccessibilityTraitHeader; [self add:_title top:0]; }
+    if ((self = [super initWithFrame:CGRectZero])) { self.pad = UIEdgeInsetsMake(10, 12, 12, 12); self.layer.borderWidth = 1; self.layer.borderColor = L.line.CGColor; if (S.glass) { self.layer.cornerRadius = 18; self.layer.borderWidth = 0.5; self.layer.borderColor = [UIColor colorWithWhite:L.dark ? 1 : 0 alpha:0.16].CGColor; self.backgroundColor = [UIColor colorWithWhite:L.dark ? 1 : 0 alpha:0.04]; } _title = text(title); _title.font = [UIFont boldSystemFontOfSize:14]; _title.accessibilityTraits |= UIAccessibilityTraitHeader; [self add:_title top:0]; }
     return self;
 }
 @end
@@ -86,7 +98,11 @@ static CGFloat high(UIView *v, CGFloat w) { return ceil([v sizeThatFits:CGSizeMa
 - (BOOL)accessibilityActivate { if (!self.enabled) return NO; [self hit]; return YES; }
 - (void)setTitle:(NSString *)t { _title = [t copy]; _label.text = t; self.accessibilityLabel = t; [self setNeedsLayout]; }
 - (void)paint {
-    self.backgroundColor = self.highlighted || _lit ? L.btnDown : _strong && self.enabled ? L.accent : _plain ? UIColor.clearColor : L.btn; self.layer.borderColor = _plain ? UIColor.clearColor.CGColor : L.btnLine.CGColor; _label.textColor = self.enabled ? L.text : L.line;
+    self.backgroundColor = self.highlighted || _lit ? L.btnDown : _strong && self.enabled ? L.accent : _plain ? UIColor.clearColor : L.btn; self.layer.borderColor = _plain ? UIColor.clearColor.CGColor : L.btnLine.CGColor; _label.textColor = self.enabled ? L.text : L.dim;
+    if (S.glass) {
+        const CGFloat w = L.dark ? 1 : 0; self.layer.cornerRadius = 19; self.layer.borderWidth = 0.5; self.layer.borderColor = _plain ? UIColor.clearColor.CGColor : [UIColor colorWithWhite:w alpha:0.2].CGColor;
+        self.backgroundColor = self.highlighted || _lit ? [UIColor colorWithWhite:w alpha:0.3] : _strong && self.enabled ? [L.accent colorWithAlphaComponent:0.75] : _plain ? UIColor.clearColor : [UIColor colorWithWhite:w alpha:0.11];
+    }
     if (self.enabled) self.accessibilityTraits &= ~UIAccessibilityTraitNotEnabled; else self.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
 }
 - (void)setHighlighted:(BOOL)h { [super setHighlighted:h]; [self paint]; }

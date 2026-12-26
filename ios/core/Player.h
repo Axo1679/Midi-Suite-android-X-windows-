@@ -29,7 +29,9 @@ public:
     double degradedShare() const { return degraded; } int voices() const { return synth.voices(); } double load() const { return synth.load(); }
     /// Blocks that were not ready in time.
     int gaps() const { return gaps_; }
-    void settings(const SynthSettings &s) { synth.settings(s); } void fonts(std::shared_ptr<FontList> f) { synth.fonts(std::move(f)); }
+    void change(const SynthSettings &s) { const bool other = !s.same(synth.settings()); synth.settings(s); if (other) refresh(); } void fonts(std::shared_ptr<FontList> f) { synth.fonts(std::move(f)); refresh(); }
+    /// The sound's settings are others now: what is made ahead is made again, but for the next moment, so they are heard at once.
+    void refresh();
     std::atomic<int> minVelocity{0}, maxCpu{0}; std::atomic<bool> collapse{false}, degradeOn{true};
 private:
     struct Block { float l[N], r[N]; int64_t us; double speed; uint32_t epoch; };
@@ -39,6 +41,6 @@ private:
     std::shared_ptr<Song> song; Synth synth; const int rate; std::vector<Block> ring;
     std::atomic<uint64_t> made{0}, taken{0}, dead{0}; std::atomic<uint32_t> epoch{1}; int inBlock = 0; bool waiting = false; float now = 0;      // (the last three: pull's)
     Heard heard[128]; std::atomic<uint64_t> heards{0};
-    std::mutex m; std::condition_variable go; bool restart = true, closed = false, stopped = true; int64_t nextUs, shown; double speed = 1; std::atomic<bool> paused_{true}; std::atomic<float> gain{1};
+    std::mutex m; std::vector<float> oldL, oldR; std::condition_variable go; bool soft = false, restart = true, closed = false, stopped = true; int64_t nextUs, shown; double speed = 1; std::atomic<bool> paused_{true}; std::atomic<float> gain{1};
     std::atomic<double> degraded{0}; std::atomic<int> gaps_{0}; std::vector<int> at, msg; std::thread maker;
 };

@@ -38,7 +38,7 @@ struct Lzma {
     uint32_t direct(int n) { uint32_t r = 0; while (n--) { norm(); range >>= 1; code -= range; uint32_t t = 0 - (code >> 31); code += range & t; r = (r << 1) + (t + 1); } return r; }
     int length(Len &l, int ps) { if (!bit(l.choice)) return tree(l.low[ps], 3); if (!bit(l.choice2)) return 8 + tree(l.mid[ps], 3); return 16 + tree(l.high, 8); }
     /// Until left bytes are out.
-    void run(uint64_t left) {
+    void run(uint64_t left, bool last = false) {
         while (left > 0) {
             const int ps = (int)have & ((1 << pb) - 1);
             if (!bit(isMatch[state][ps])) {
@@ -68,28 +68,15 @@ struct Lzma {
             if (pos >= d && pos + n < dic.size()) { u8 *o = dic.data() + pos; const u8 *a = o - d; pos += n; have += n; if (d >= 16 && dic.size() - pos >= 16) { for (int i = 0; i < n; i += 16) memcpy(o + i, a + i, 16); } else for (int i = 0; i < n; i++) o[i] = a[i]; }
             else for (; n > 0; n--) put(back(rep[0]));
         }
-        norm();
+        if (!last) norm();
     }
 };
 }
 static uint64_t vli(const u8 *&p, const u8 *end) { uint64_t v = 0; for (int i = 0; i < 9; i++) { if (p >= end) throw Fail(DAMAGED); u8 c = *p++; v |= (uint64_t)(c & 127) << 7 * i; if (c < 128) return v; } throw Fail(DAMAGED); }
 
-/// One block, from p on; its unpacked bytes go to out. kind: the stream's kind of checksum. Returns where the next begins.
-static const u8 *block(const u8 *p, const u8 *end, int kind, const Out &out) {
-    static const int SUM[16] = { 0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64 }; const int sum = SUM[kind];
-    const u8 *start = p; const int hs = (*p + 1) * 4; if (end - p < hs) throw Fail(DAMAGED);
-    const u8 *h = p + 1, *he = p + hs - 4; const int flags = *h++;
-    if (crc32(0, p, (uInt)(hs - 4)) != le32(he)) throw Fail(DAMAGED);
-    if (flags & 0x40) vli(h, he);
-    if (flags & 0x80) vli(h, he);
-    if ((flags & 3) != 0) throw Fail("This .xz file uses a filter that can't be undone here.");
-    uint64_t id = vli(h, he), size = vli(h, he); if (id != 0x21 || size != 1 || h >= he) throw Fail(DAMAGED);
-    const int b = *h & 63; if (b > 40) throw Fail(DAMAGED);
-    uint64_t dict = b == 40 ? 0xFFFFFFFFull : (uint64_t)(2 | (b & 1)) << (b / 2 + 11);
-    if (dict > 1ull << 30) throw Fail("This archive needs more memory than there is.");
-    p += hs;
-    uint32_t crc = 0; Out o = [&](const u8 *x, size_t k) { if (kind == 1) crc = (uint32_t)crc32(crc, x, (uInt)k); out(x, k); };
-    Lzma z((size_t)dict, o); bool props = false;
+/// LZMA2's pieces from p to their end mark; gives where that ends.
+static const u8 *chunks(const u8 *p, const u8 *end, size_t dict, const Out &o) {
+    Lzma z(dict, o); bool props = false;
     while (true) {
         if (p >= end) throw Fail(DAMAGED);
         const int c = *p++;
@@ -109,7 +96,30 @@ static const u8 *block(const u8 *p, const u8 *end, int kind, const Out &out) {
         if (r >= 1) z.reset();
         z.start(p, p + pk); z.run(un); p += pk;
     }
-    z.flush();
+    z.flush(); return p;
+}
+void lzma2(const u8 *d, int64_t n, size_t dict, const Out &out) { chunks(d, d + n, dict, out); }
+void lzma(const u8 *d, int64_t n, int q, size_t dict, int64_t size, const Out &out) {
+    if (q >= 225 || size < 0) throw Fail(DAMAGED);
+    Lzma z(dict, out); z.lc = q % 9; q /= 9; z.lp = q % 5; z.pb = q / 5; z.reset(); z.start(d, d + n); if (size > 0) z.run((uint64_t)size, true); z.flush();
+}
+
+/// One block, from p on; its unpacked bytes go to out. kind: the stream's kind of checksum. Returns where the next begins.
+static const u8 *block(const u8 *p, const u8 *end, int kind, const Out &out) {
+    static const int SUM[16] = { 0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64 }; const int sum = SUM[kind];
+    const u8 *start = p; const int hs = (*p + 1) * 4; if (end - p < hs) throw Fail(DAMAGED);
+    const u8 *h = p + 1, *he = p + hs - 4; const int flags = *h++;
+    if (crc32(0, p, (uInt)(hs - 4)) != le32(he)) throw Fail(DAMAGED);
+    if (flags & 0x40) vli(h, he);
+    if (flags & 0x80) vli(h, he);
+    if ((flags & 3) != 0) throw Fail("This .xz file uses a filter that can't be undone here.");
+    uint64_t id = vli(h, he), size = vli(h, he); if (id != 0x21 || size != 1 || h >= he) throw Fail(DAMAGED);
+    const int b = *h & 63; if (b > 40) throw Fail(DAMAGED);
+    uint64_t dict = b == 40 ? 0xFFFFFFFFull : (uint64_t)(2 | (b & 1)) << (b / 2 + 11);
+    if (dict > 1ull << 30) throw Fail("This archive needs more memory than there is.");
+    p += hs;
+    uint32_t crc = 0; Out o = [&](const u8 *x, size_t k) { if (kind == 1) crc = (uint32_t)crc32(crc, x, (uInt)k); out(x, k); };
+    p = chunks(p, end, (size_t)dict, o);
     while ((p - start) & 3) { if (p >= end || *p++) throw Fail(DAMAGED); }
     if (end - p < sum) throw Fail(DAMAGED);
     if (kind == 1 && le32(p) != crc) throw Fail(DAMAGED);
@@ -169,7 +179,7 @@ static bool unxz(const u8 *d, int64_t n, int fd, const std::function<bool(int64_
 
 // ------------------------------------------------------------------ gz and zip (with the system's zlib)
 
-static void inflateTo(const u8 *d, int64_t n, int bits, const Out &out) {
+void inflateTo(const u8 *d, int64_t n, int bits, const Out &out) {
     z_stream z; memset(&z, 0, sizeof z); if (inflateInit2(&z, bits) != Z_OK) throw Fail(DAMAGED);
     std::vector<u8> b(1 << 18); int r = Z_OK; int64_t at = 0; bool any = false;
     try {
@@ -191,8 +201,18 @@ static void inflateTo(const u8 *d, int64_t n, int bits, const Out &out) {
 }
 static std::vector<std::string> split(const std::string &n) { std::vector<std::string> r; size_t a = 0; for (size_t i; (i = n.find('.', a)) != std::string::npos; a = i + 1) r.push_back(n.substr(a, i - a)); r.push_back(n.substr(a)); return r; }
 static bool isSong(const std::string &name) { auto p = split(lower(baseName(name))); for (size_t i = 1; i < p.size(); i++) if (p[i] == "mid" || p[i] == "midi" || p[i] == "kar") return true; return false; }
-static bool isPacked(const std::string &name) { auto p = split(lower(baseName(name))); return p.size() > 1 && (p.back() == "xz" || p.back() == "gz" || p.back() == "zip"); }
+static bool isPacked(const std::string &name) { auto p = split(lower(baseName(name))); return p.size() > 1 && (p.back() == "xz" || p.back() == "gz" || p.back() == "zip" || p.back() == "7z" || p.back() == "rar" || p.back() == "bz2"); }
 
+/// The songs in it; without any, the archives in it; without those, its only file. Which one is wanted.
+static size_t pickSong(const std::vector<std::string> &names, const Told &t) {
+    std::vector<size_t> l; const auto shown = [&](size_t i) { return baseName(names[i]).compare(0, 2, "._") != 0; };
+    for (size_t i = 0; i < names.size(); i++) if (shown(i) && isSong(names[i])) l.push_back(i);
+    if (l.empty()) for (size_t i = 0; i < names.size(); i++) if (shown(i) && isPacked(names[i])) l.push_back(i);
+    if (l.empty() && names.size() == 1) l.push_back(0);
+    if (l.empty()) throw Fail("There is no MIDI file in this archive.");
+    std::sort(l.begin(), l.end(), [&](size_t a, size_t b) { return lower(names[a]) < lower(names[b]); }); if (l.size() == 1) return l[0];
+    std::vector<std::string> n; for (size_t i : l) n.push_back(names[i]); const int k = t.choose ? t.choose(n) : 0; if (k < 0 || k >= (int)l.size()) throw Cancelled(); return l[(size_t)k];
+}
 static std::string unzip(const u8 *d, int64_t n, const Told &t, const Out &out, uint32_t *want) {
     struct E { std::string name; uint64_t at, packed; uint32_t crc; int method; bool locked; }; std::vector<E> all;
     int64_t e = n - 22; const int64_t low = std::max<int64_t>(0, n - 66000);
@@ -218,35 +238,35 @@ static std::string unzip(const u8 *d, int64_t n, const Told &t, const Out &out, 
     const E &i = l[k]; if (i.locked) throw Fail("This archive is locked with a password. Unpack it first.");
     if (i.at + 30 > (uint64_t)n || le32(d + i.at) != 0x04034B50) throw Fail(DAMAGED);
     uint64_t from = i.at + 30 + le16(d + i.at + 26) + le16(d + i.at + 28); if (from > (uint64_t)n || i.packed > n - from) throw Fail(DAMAGED);
-    if (i.method == 0) out(d + from, i.packed); else if (i.method == 8) inflateTo(d + from, i.packed, -15, out); else if (i.method == 95) unxz(d + from, i.packed, out);
+    if (i.method == 0) out(d + from, i.packed); else if (i.method == 8) inflateTo(d + from, i.packed, -15, out); else if (i.method == 95) unxz(d + from, i.packed, out); else if (i.method == 12) unbz2(d + from, (int64_t)i.packed, out);
     else throw Fail("This zip is packed in a way that can't be read here. Pack it again as an ordinary zip.");
     *want = i.crc; return baseName(i.name);
 }
 
+const char *const Loading::NAMES[STAGES] = { "Reading file", "Counting events", "Merging ticks", "Building event stream", "Pairing notes", "Finalising" };
 Found unpackSong(const std::string &path, const std::string &tmp, const Told &t) {
     Found f; f.file = std::make_shared<File>(path); f.name = baseName(path); static std::atomic<int> number{0};
     for (int depth = 0; ; depth++) {
         u8 head[32] = {}; const u8 *d = head; const int64_t n = f.file->size; f.file->read(0, head, sizeof head);
-        int k = n >= 12 && !memcmp(d, "\xFD" "7zXZ", 6) ? 1 : n >= 18 && d[0] == 0x1F && d[1] == 0x8B ? 2 : n >= 22 && d[0] == 'P' && d[1] == 'K' && (d[2] == 3 || d[2] == 5) ? 3 : 0;
-        if (!k) {
-            if (n >= 6 && (!memcmp(d, "Rar!", 4) || !memcmp(d, "7z\xBC\xAF", 4) || !memcmp(d, "BZh", 3))) throw Fail("7z, rar and bz2 files can't be opened on iPad yet. Use .xz, .gz or .zip.");
-            return f;
-        }
+        int k = n >= 12 && !memcmp(d, "\xFD" "7zXZ", 6) ? 1 : n >= 18 && d[0] == 0x1F && d[1] == 0x8B ? 2 : n >= 22 && d[0] == 'P' && d[1] == 'K' && (d[2] == 3 || d[2] == 5) ? 3 : n >= 20 && (!memcmp(d, "Rar!\x1A\x07", 6) || !memcmp(d, "7z\xBC\xAF\x27\x1C", 6)) ? 4 : n >= 14 && !memcmp(d, "BZh", 3) && d[4] == 0x31 && d[5] == 0x41 ? 5 : 0;
+        if (!k) return f;
         if (depth == 100) throw Fail("This file is packed more than 100 times.");
         if (t.at && !t.at("Unpacking", 0)) throw Cancelled();
         Mapped whole(*f.file); d = whole.data;
         std::string to = tmp + "/song" + std::to_string(getpid()) + "-" + std::to_string(++number); FILE *o = fopen(to.c_str(), "wb"); if (!o) throw Fail("There is no room to unpack this song.");
-        int64_t done = 0, look = 1 << 24; uint32_t crc = 0, want = 0; bool zip = k == 3;
+        int64_t done = 0, look = 1 << 24; uint32_t crc = 0, want = 0; bool zip = k == 3 || k == 4;
         Out out = [&](const u8 *x, size_t c) {
             if (fwrite(x, 1, c, o) != c) throw Fail("Not enough free storage to unpack this song.");
             if (zip) for (size_t i = 0; i < c; i += 1 << 30) crc = (uint32_t)crc32(crc, x + i, (uInt)std::min<size_t>(c - i, 1 << 30));
-            if ((done += c) >= look) { look = done + (1 << 24); if (t.at && !t.at("Unpacking (" + std::to_string(done >> 20) + " MB)", 0)) throw Cancelled(); }
+            if ((done += c) >= look) { look = done + (1 << 24); if (t.how) t.how->unpacked = done; if (t.at && !t.at("Unpacking (" + std::to_string(done >> 20) + " MB)", 0)) throw Cancelled(); }
         };
         try {
-            if (k == 1) { if (!unxz(d, n, fileno(o), [&](int64_t a) { if (a < look) return true; look = a + (1 << 24); return !t.at || t.at("Unpacking (" + std::to_string(a >> 20) + " MB)", 0); })) unxz(d, n, out); } else if (k == 2) inflateTo(d, n, 31, out); else { f.name = unzip(d, n, t, out, &want); if (crc != want) throw Fail(DAMAGED); }
+            if (k == 1) { if (!unxz(d, n, fileno(o), [&](int64_t a) { if (a < look) return true; look = a + (1 << 24); if (t.how) t.how->unpacked = a; return !t.at || t.at("Unpacking (" + std::to_string(a >> 20) + " MB)", 0); })) unxz(d, n, out); } else if (k == 2) inflateTo(d, n, 31, out); else if (k == 5) unbz2(d, n, out);
+            else if (k == 4) { const auto a = openPacked(d, n); const size_t i = pickSong(a->names, t); bool checked = false; a->write(i, out, &want, &checked); if (checked && crc != want) throw Fail(DAMAGED); f.name = baseName(a->names[i]); }
+            else { f.name = unzip(d, n, t, out, &want); if (crc != want) throw Fail(DAMAGED); }
             if (fclose(o) != 0) { o = nullptr; throw Fail("Not enough free storage to unpack this song."); }
             o = nullptr;
-            if (k != 3 && isPacked(f.name)) f.name = f.name.substr(0, f.name.find_last_of('.'));
+            if (k != 3 && k != 4 && isPacked(f.name)) f.name = f.name.substr(0, f.name.find_last_of('.'));
             f.file = std::make_shared<File>(to); unlink(to.c_str());      // (gone once it is let go)
         } catch (...) { if (o) fclose(o); unlink(to.c_str()); throw; }
     }

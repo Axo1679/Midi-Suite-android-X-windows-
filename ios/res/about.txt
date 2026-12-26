@@ -1,4 +1,4 @@
-MIDI Suite 1.1 for iPad and iPhone
+MIDI Suite 1.2 for iPad and iPhone
 
 Three programs in one:
 
@@ -6,6 +6,7 @@ PFAviz++ 0.14.0 (the Player). Its note, keyboard and measure line drawing, colou
 MIDITrail++ (the Player's 3D view), a renderer plugin for Zenith. Its camera, notes, keyboard and glow, and the glow's picture, are ported from its source, which came without a licence file.
 Soundfont Combiner. Its engine is ported line by line; the files it makes are the same.
 OmniMIDI (the soundfont lists and settings). None of OmniMIDI's code or libraries are in this app: the screens follow its configurator, and the synthesizer behind them was written for this app. This is not an official OmniMIDI release.
+Mem Reduct by Henry++ (the Memory tab) was the model for what is shown and cleaned; none of its code is in this app.
 
 BASS and BASSMIDI are not used.
 
@@ -28,3 +29,6 @@ Copyright 2004 Tim Brechbill, 2010 David Bolton. Free software under the GNU Gen
 
 Demo song
 Godowsky - Study of Chopin Etude Op. 10, No. 1, by Bernd Krueger (http://www.piano-midi.de), licensed under CC BY-SA 3.0 DE: https://creativecommons.org/licenses/by-sa/3.0/de/deed.en
+
+The PPMd decoder (7z and rar) is a port of Igor Pavlov's, after Dmitry Shkarin's: public domain.
+Two of the RAR filters follow libarchive: Copyright (c) 2003-2018 Tim Kientzle and others, BSD 2-Clause License: https://github.com/libarchive/libarchive/blob/master/COPYING
