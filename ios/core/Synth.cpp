@@ -1,4 +1,5 @@
 #include "Synth.h"
+#include "Kernel.h"
 #include <cfloat>
 
 // ------------------------------------------------------------------ unit conversions and interpolation kernels
@@ -66,6 +67,7 @@ struct Voice {
     const SoundBank::Region *region = nullptr; Channel *ch = nullptr; int key, note, vel, exclusive; int64_t serial; bool held, sustained, killed; int64_t offAt = NEVER; int delay = 0; float level; int modGen;
     Audio16 audio; int64_t frames, pos, loopStart, loopEnd, end; bool looping, loopUntilRelease; float g[GENS], basePitch, bendMod, gl, gr, rev, cho; bool first;
     int vs, ms; float vt, mt, vAtt, mVal, vRel, mRel, killGain, modPhase, vibPhase, time, z1, z2;
+    float modDelay, modRate, vibDelay, vibRate, fixedGain, tDelay, tAttack, tHold, tDecay, tRelease, sDelay, sAttack, sHold, sDecay, sRelease; double res, drop;     // (from the generators, by modulate)
     float wasCents, wasPan, panL, panR, wasFc, wasQ, b0, b1, a1, a2; int64_t wasInc; bool filterOn;
 
     bool start(SoundBank &bank, const SoundBank::Region &r, Channel &c, int k, int v, const SynthSettings &set) {
@@ -80,7 +82,7 @@ struct Voice {
         const int root = r.gen[ROOT_KEY] >= 0 && r.gen[ROOT_KEY] < 128 ? r.gen[ROOT_KEY] : s.pitch < 128 ? s.pitch : 60;
         basePitch = (key - root) * r.gen[SCALE_TUNE] + s.correction + (float)(1200 * std::log(std::max<int64_t>(1, s.rate) / (double)set.rate) / std::log(2.0));
         vs = ms = DELAY; vt = mt = time = modPhase = vibPhase = 0; vAtt = 0; mVal = 0; killed = false; killGain = 1; held = true; sustained = false; offAt = NEVER;
-        z1 = z2 = 0; filterOn = false; wasCents = wasPan = wasFc = NAN; first = true; level = 1; modulate(set); return true;
+        z1 = z2 = 0; filterOn = false; wasCents = wasPan = wasFc = wasQ = NAN; b0 = b1 = a1 = a2 = 0; first = true; level = 1; modulate(set); return true;
     }
     float source(int src) const {
         if (src == 0) return 1;
@@ -118,6 +120,11 @@ struct Voice {
             g[VIBLFO_FREQ] = clip(g[VIBLFO_FREQ], -16000, 4500); g[MODLFO_FREQ] = clip(g[MODLFO_FREQ], -16000, 4500);
         }
         g[PAN] = clip(g[PAN], -500, 500); g[ATTENUATION] = clip(g[ATTENUATION], 0, 1440); modGen = ch->changes;
+        // (what the generators come to, worked out once for as long as they stay)
+        fixedGain = gain(g[ATTENUATION]); tDelay = seconds(g[VE_DELAY]); tAttack = seconds(g[VE_ATTACK]); tHold = seconds(g[VE_HOLD] + (60 - key) * g[KEY_VE_HOLD]); tDecay = seconds(g[VE_DECAY] + (60 - key) * g[KEY_VE_DECAY]); tRelease = std::max(0.001f, seconds(g[VE_RELEASE]));
+        if (g[MODLFO_PITCH] != 0 || g[MODLFO_FC] != 0 || g[MODLFO_VOL] != 0) { modDelay = seconds(g[MODLFO_DELAY]); modRate = 8.176f * ratio(g[MODLFO_FREQ]); }
+        if (g[VIBLFO_PITCH] != 0) { vibDelay = seconds(g[VIBLFO_DELAY]); vibRate = 8.176f * ratio(g[VIBLFO_FREQ]); }
+        if (g[MODENV_PITCH] != 0 || g[MODENV_FC] != 0) { sDelay = seconds(g[ME_DELAY]); sAttack = seconds(g[ME_ATTACK]); sHold = seconds(g[ME_HOLD] + (60 - key) * g[KEY_ME_HOLD]); sDecay = seconds(g[ME_DECAY] + (60 - key) * g[KEY_ME_DECAY]); sRelease = seconds(g[ME_RELEASE]); }
     }
     void release() {
         held = sustained = false; if (vs >= RELEASE) return;
@@ -131,11 +138,11 @@ struct Voice {
     float volume(float dt, const SynthSettings &set) {
         vt += dt;
         while (true) switch (vs) {
-            case DELAY: { const float d = seconds(g[VE_DELAY]); if (vt < d) return 0; vt -= d; vs = ATTACK; break; }
-            case ATTACK: { const float d = seconds(g[VE_ATTACK]); if (vt < d) return vAtt = vt / d; vt -= d; vs = HOLD; vAtt = 0; break; }
-            case HOLD: { const float d = seconds(g[VE_HOLD] + (60 - key) * g[KEY_VE_HOLD]); if (vt < d) { vAtt = 0; return 1; } vt -= d; vs = DECAY; break; }
+            case DELAY: { const float d = tDelay; if (vt < d) return 0; vt -= d; vs = ATTACK; break; }
+            case ATTACK: { const float d = tAttack; if (vt < d) return vAtt = vt / d; vt -= d; vs = HOLD; vAtt = 0; break; }
+            case HOLD: { const float d = tHold; if (vt < d) { vAtt = 0; return 1; } vt -= d; vs = DECAY; break; }
             case DECAY: {
-                const float d = seconds(g[VE_DECAY] + (60 - key) * g[KEY_VE_DECAY]), sus = clip(g[VE_SUSTAIN], 0, 1440);
+                const float d = tDecay, sus = clip(g[VE_SUSTAIN], 0, 1440);
                 if (set.linDecVol) {
                     const float gs = gain(sus), t = d * std::min(1.f, sus / 1000);
                     if (vt < t) { const float a = 1 + (gs - 1) * vt / t; vAtt = (float)(-200 * std::log10(std::max(1e-7, (double)a))); return a; }
@@ -144,7 +151,7 @@ struct Voice {
             }
             case SUSTAIN: vAtt = clip(g[VE_SUSTAIN], 0, 1440); if (vAtt >= 1000) { vs = DONE; return 0; } return gain(vAtt);
             case RELEASE: {
-                const float d = std::max(0.001f, seconds(g[VE_RELEASE]));
+                const float d = tRelease;
                 if (set.linDecVol) { const float t = d * std::max(0.01f, 1 - vRel / 1000); if (vt < t) return gain(vRel) * (1 - vt / t); vs = DONE; return 0; }
                 vAtt = vRel + 1000 * vt / d; if (vAtt >= 1000) { vs = DONE; return 0; } return gain(vAtt);
             }
@@ -154,30 +161,26 @@ struct Voice {
     float modulation(float dt, const SynthSettings &set) {
         mt += dt;
         while (true) switch (ms) {
-            case DELAY: { const float d = seconds(g[ME_DELAY]); if (mt < d) return mVal = 0; mt -= d; ms = ATTACK; break; }
-            case ATTACK: { const float d = seconds(g[ME_ATTACK]); if (mt < d) { const float x = mt / d; return mVal = set.linAttMod ? x : T.CONVEX[(int)(x * 127)]; } mt -= d; ms = HOLD; break; }
-            case HOLD: { const float d = seconds(g[ME_HOLD] + (60 - key) * g[KEY_ME_HOLD]); if (mt < d) return mVal = 1; mt -= d; ms = DECAY; break; }
-            case DECAY: { const float d = seconds(g[ME_DECAY] + (60 - key) * g[KEY_ME_DECAY]), s = 1 - clip(g[ME_SUSTAIN], 0, 1000) / 1000; if (d > 0 && (mVal = 1 - mt / d) > s) return mVal; ms = SUSTAIN; break; }
+            case DELAY: { const float d = sDelay; if (mt < d) return mVal = 0; mt -= d; ms = ATTACK; break; }
+            case ATTACK: { const float d = sAttack; if (mt < d) { const float x = mt / d; return mVal = set.linAttMod ? x : T.CONVEX[(int)(x * 127)]; } mt -= d; ms = HOLD; break; }
+            case HOLD: { const float d = sHold; if (mt < d) return mVal = 1; mt -= d; ms = DECAY; break; }
+            case DECAY: { const float d = sDecay, s = 1 - clip(g[ME_SUSTAIN], 0, 1000) / 1000; if (d > 0 && (mVal = 1 - mt / d) > s) return mVal; ms = SUSTAIN; break; }
             case SUSTAIN: return mVal = 1 - clip(g[ME_SUSTAIN], 0, 1000) / 1000;
-            default: { const float d = seconds(g[ME_RELEASE]); return mVal = d > 0 ? std::max(0.f, mRel - mt / d) : 0; }
+            default: { const float d = sRelease; return mVal = d > 0 ? std::max(0.f, mRel - mt / d) : 0; }
         }
     }
-    /// The sample at index i; silence past either end.
-    float point(int64_t i) const { return i >= 0 && i < frames ? audio.d[i] : 0; }
-
-    /// Adds BLOCK frames. False once the voice has ended.
-    bool render(float *l, float *r, float *rv, float *cv, const SynthSettings &set) {
-        float tmp[BLOCK]; const float dt = (float)(BLOCK - delay) / set.rate;
+    /// Sets the next BLOCK frames up for the kernel. False once the voice has ended.
+    bool prepare(KVoice &k, const SynthSettings &set) {
+        const float dt = (float)(BLOCK - delay) / set.rate;
         if (modGen != ch->changes) modulate(set);
         float modLfo = 0, vibLfo = 0; time += dt;
-        if ((g[MODLFO_PITCH] != 0 || g[MODLFO_FC] != 0 || g[MODLFO_VOL] != 0) && time > seconds(g[MODLFO_DELAY])) { modPhase += dt * 8.176f * ratio(g[MODLFO_FREQ]); modPhase -= (int)modPhase; modLfo = triangle(modPhase); }
-        if (g[VIBLFO_PITCH] != 0 && time > seconds(g[VIBLFO_DELAY])) { vibPhase += dt * 8.176f * ratio(g[VIBLFO_FREQ]); vibPhase -= (int)vibPhase; vibLfo = triangle(vibPhase); }
+        if ((g[MODLFO_PITCH] != 0 || g[MODLFO_FC] != 0 || g[MODLFO_VOL] != 0) && time > modDelay) { modPhase += dt * modRate; modPhase -= (int)modPhase; modLfo = triangle(modPhase); }
+        if (g[VIBLFO_PITCH] != 0 && time > vibDelay) { vibPhase += dt * vibRate; vibPhase -= (int)vibPhase; vibLfo = triangle(vibPhase); }
         const float me = g[MODENV_PITCH] != 0 || g[MODENV_FC] != 0 ? modulation(dt, set) : 0, env = volume(dt, set);
         const float cents = basePitch + g[COARSE_TUNE] * 100 + g[FINE_TUNE] + ch->tune + (ch->bend - 8192) / 8192.f * ch->bendRange * 100 + bendMod
             + modLfo * g[MODLFO_PITCH] + vibLfo * g[VIBLFO_PITCH] + me * g[MODENV_PITCH] + (ch->drum ? 0 : (float)(set.transpose * 100 + set.cents));
         if (cents != wasCents) { wasCents = cents; wasInc = std::max<int64_t>(1, (int64_t)(ratio(cents) * 4294967296.0)); }
-        const int64_t inc = wasInc;
-        float gn = env * gain(g[ATTENUATION] + (modLfo != 0 ? modLfo * -g[MODLFO_VOL] : 0));
+        float gn = env * (modLfo != 0 ? gain(g[ATTENUATION] - modLfo * g[MODLFO_VOL]) : fixedGain);
         if (killed) { if (killGain <= 0) return false; killGain = std::max(0.f, killGain - dt / 0.006f); gn *= killGain; }
         level = gn; float ngl, ngr;
         if (set.mono) ngl = ngr = gn * 0.7071f;
@@ -187,44 +190,23 @@ struct Voice {
         }
         const float nrev = set.effects ? gn * g[REVERB] / 1000 : 0, ncho = set.effects ? gn * g[CHORUS] / 1000 : 0;
         if (first) { first = false; if (!set.rampIn) { gl = ngl; gr = ngr; rev = nrev; cho = ncho; } else gl = gr = rev = cho = 0; }
-        const int n0 = delay; delay = 0;
-        // --- the sample
-        int n = n0; int64_t p = pos; const int pts = set.points; bool alive = true; const float *sinc = pts > 1 ? T.sinc(pts) : nullptr; const int16_t *d = audio.d;
-        while (n < BLOCK) {
-            const int64_t stop = looping ? loopEnd : end;
-            if (p >= stop) { if (!looping) { alive = false; break; } p = loopStart + (p - loopStart) % (loopEnd - loopStart); }
-            const int k = (int)std::min<int64_t>(BLOCK - n, (stop - p + inc - 1) / inc), e = n + k, h = sinc ? pts / 2 - 1 : 0;
-            const bool inside = (p >> 32) - h >= 0 && ((p + inc * (k - 1)) >> 32) - h + (sinc ? pts : 2) <= frames;
-            if (!sinc) for (; n < e; n++, p += inc) {
-                const int64_t i = p >> 32; const float f = (int)((uint64_t)p >> 1 & 0x7FFFFFFF) * 4.656612873e-10f, a = inside ? d[i] : point(i), b = inside ? d[i + 1] : point(i + 1); tmp[n] = a + (b - a) * f;
-            } else for (; n < e; n++, p += inc) {
-                const int64_t i = (p >> 32) - h; const float *w = sinc + ((uint64_t)p >> 24 & 255) * pts; float s = 0;
-                if (inside) for (int j = 0; j < pts; j++) s += w[j] * d[i + j]; else for (int j = 0; j < pts; j++) s += w[j] * point(i + j);
-                tmp[n] = s;
-            }
-        }
-        pos = p; const int m = n;
-        // --- the filter
         const float fc = g[FC] + modLfo * g[MODLFO_FC] + me * g[MODENV_FC];
         if (fc < 13400 || g[Q] > 0 || filterOn) {
             filterOn = true;
             if (fc != wasFc || g[Q] != wasQ) {
-                wasFc = fc; wasQ = g[Q]; const float hz = std::min(8.176f * ratio(std::min(fc, 13500.f)), set.rate * 0.45f);
-                const double w = 2 * M_PI * std::max(20.f, hz) / set.rate, cs = std::cos(w), q = std::pow(10, (g[Q] / 10 - 3.01) / 20), al = std::sin(w) / (2 * std::max(0.5, q)), a0 = 1 + al;
-                b1 = (float)((1 - cs) / a0 * std::pow(10.0, (double)(-g[Q] / 400))); b0 = b1 / 2; a1 = (float)(-2 * cs / a0); a2 = (float)((1 - al) / a0);     // (the specification's: half the resonance's gain is taken off the whole)
+                wasFc = fc; const float hz = std::min(8.176f * ratio(std::min(fc, 13500.f)), set.rate * 0.45f);
+                if (g[Q] != wasQ) { wasQ = g[Q]; res = std::max(0.5, std::pow(10, (wasQ / 10 - 3.01) / 20)); drop = std::pow(10.0, (double)(-wasQ / 400)); }        // (the specification's: half the resonance's gain is taken off the whole)
+                const double w = 2 * M_PI * std::max(20.f, hz) / set.rate, cs = std::cos(w), al = std::sin(w) / (2 * res), a0 = 1 + al;
+                b1 = (float)((1 - cs) / a0 * drop); b0 = b1 / 2; a1 = (float)(-2 * cs / a0); a2 = (float)((1 - al) / a0);
             }
-            const float c0 = b0, c1 = b1, d1 = a1, d2 = a2; float s1 = z1, s2 = z2;
-            for (int i = n0; i < m; i++) { const float x = tmp[i], y = c0 * x + s1; s1 = c1 * x - d1 * y + s2; s2 = c0 * x - d2 * y; tmp[i] = y; }
-            z1 = std::fabs(s1) < 1e-15f ? 0 : s1; z2 = std::fabs(s2) < 1e-15f ? 0 : s2;
         }
-        // --- the mix
-        const float inv = 1.f / (BLOCK - n0); float a = gl, b = gr; const float da = (ngl - a) * inv, db = (ngr - b) * inv;
-        for (int i = n0; i < m; i++) { a += da; b += db; l[i] += tmp[i] * a; r[i] += tmp[i] * b; }
-        if (nrev > 0 || rev > 0) { float v = rev; const float dv = (nrev - v) * inv; for (int i = n0; i < m; i++) { v += dv; rv[i] += tmp[i] * v; } }
-        if (ncho > 0 || cho > 0) { float v = cho; const float dv = (ncho - v) * inv; for (int i = n0; i < m; i++) { v += dv; cv[i] += tmp[i] * v; } }
-        gl = ngl; gr = ngr; rev = nrev; cho = ncho;
-        return alive && vs != DONE && !(killed && killGain <= 0) && !(vs == RELEASE && level < 1e-5f);
+        k.data = audio.d; k.frames = frames; k.pos = pos; k.inc = wasInc; k.end = end; k.loopStart = loopStart; k.loopEnd = loopEnd; k.looping = looping; k.from = delay; k.filter = filterOn; k.b0 = b0; k.b1 = b1; k.a1 = a1; k.a2 = a2; k.z1 = z1; k.z2 = z2;
+        const float inv = 1.f / (BLOCK - delay); const int skip = delay - 1; delay = 0;
+        k.dl = (ngl - gl) * inv; k.l = gl - k.dl * skip; k.dr = (ngr - gr) * inv; k.r = gr - k.dr * skip; k.dv = (nrev - rev) * inv; k.v = rev - k.dv * skip; k.dc = (ncho - cho) * inv; k.c = cho - k.dc * skip;
+        gl = ngl; gr = ngr; rev = nrev; cho = ncho; return true;
     }
+    /// After the kernel. False once the voice has ended.
+    bool after(const KVoice &k) { pos = k.pos; z1 = k.z1; z2 = k.z2; return k.to == BLOCK && vs != DONE && !(killed && killGain <= 0) && !(vs == RELEASE && level < 1e-5f); }
 };
 }
 
@@ -233,6 +215,7 @@ struct Voice {
 struct SynthPart {
     Channel ch[16]; std::vector<Voice *> active, pool; std::vector<std::unique_ptr<Voice>> all; int sounding = 0, limit, mode = -1; int64_t serial = 0, clock = 0; const int index, of;
     std::shared_ptr<FontList> fonts; std::vector<std::shared_ptr<FontList>> older;      // (older: voices may still play from them)
+    std::vector<KVoice> list; std::vector<std::pair<float, Voice *>> queue;      // (queue: who goes next, the last first)
     float l[Synth::MAX_FRAMES], r[Synth::MAX_FRAMES], rv[Synth::MAX_FRAMES], cv[Synth::MAX_FRAMES];
 
     SynthPart(int index, int of, int limit) : limit(limit), index(index), of(of) { for (int i = 0; i < 16; i++) { ch[i].index = i; ch[i].reset(true); } }
@@ -242,17 +225,19 @@ struct SynthPart {
         int e = 0;
         for (int o = 0; o < frames; o += BLOCK) {
             while (e < n && at[e] < o + BLOCK) { event(msg[e], std::max(0, at[e] - o), set); e++; }
+            list.resize(active.size()); size_t n2 = 0; queue.clear();
             for (size_t i = 0; i < active.size(); ) {
                 Voice &v = *active[i];
                 if (clock >= v.offAt && !v.releasing()) let(v);
-                if (v.render(l + o, r + o, rv + o, cv + o, set)) { i++; continue; }
-                if (!v.killed) sounding--;
-                v.audio.own.reset(); pool.push_back(&v); active[i] = active.back(); active.pop_back();
+                if (v.prepare(list[i], set)) { i++; n2++; } else gone(i);
             }
+            kvoices(list.data(), (int)n2, l + o, r + o, rv + o, cv + o, set.points > 1 ? T.sinc(set.points) : nullptr, set.points);
+            for (size_t i = n2; i-- > 0; ) if (!active[i]->after(list[i])) gone(i);
             clock += BLOCK;
         }
         if (active.empty()) older.clear();
     }
+    void gone(size_t i) { Voice &v = *active[i]; if (!v.killed) sounding--; v.audio.own.reset(); pool.push_back(&v); active[i] = active.back(); active.pop_back(); }
     void let(Voice &v) { if (v.ch->cc[64] >= 64) { v.held = false; v.sustained = true; v.offAt = NEVER; } else v.release(); }
     void event(int m, int delay, const SynthSettings &set) {
         if (m == Synth::RESET_GM || m == Synth::RESET_GS || m == Synth::RESET_XG) { if (set.keepMode && mode == m) return; mode = m; for (Channel &c : ch) c.reset(true); silence(false); return; }
@@ -292,20 +277,26 @@ struct SynthPart {
         }
     }
     void cut(Voice &v, bool now) { if (!v.killed) { v.kill(now); sounding--; } }
-    /// Makes room: the quietest voice that is let go, or else the quietest of all; never the newest note's.
+    /// Makes room: the quietest voice that is let go, or else the quietest of all; never the newest note's. (looked for some at a
+    /// time: in a dense song nearly every note needs one)
     void steal(const SynthSettings &set) {
         while (sounding >= limit) {
-            Voice *w = nullptr; float best = FLT_MAX;
-            for (Voice *v : active) {
-                if (v->killed || v->serial == serial) continue;
-                if (v->releasing() && v->level < 0.0005f) { cut(*v, true); continue; }      // (too quiet to miss)
-                const float s = v->level + (v->releasing() ? 0 : 0.05f) + (serial - v->serial < 8 ? 0.5f : 0); if (s < best) { best = s; w = v; }
+            while (!queue.empty() && (queue.back().second->killed || queue.back().second->serial == serial)) queue.pop_back();
+            if (queue.empty()) {
+                for (Voice *v : active) {
+                    if (v->killed || v->serial == serial) continue;
+                    if (v->releasing() && v->level < 0.0005f) { cut(*v, true); continue; }      // (too quiet to miss)
+                    queue.push_back({ v->level + (v->releasing() ? 0 : 0.05f) + (serial - v->serial < 8 ? 0.5f : 0), v });
+                }
+                if (queue.empty()) return;
+                auto low = [](const std::pair<float, Voice *> &a, const std::pair<float, Voice *> &b) { return a.first != b.first ? a.first < b.first : a.second->serial < b.second->serial; };
+                const size_t some = std::min(queue.size(), (size_t)std::max(1, std::min(64, limit / 16))); std::nth_element(queue.begin(), queue.begin() + some - 1, queue.end(), low); queue.resize(some); std::sort(queue.begin(), queue.end(), low); std::reverse(queue.begin(), queue.end());
+                if (sounding < limit) return;
             }
-            if (!w || sounding < limit) return;
-            cut(*w, set.noFade || (int)active.size() > limit * 2 + 64);
+            Voice &v = *queue.back().second; queue.pop_back(); cut(v, set.noFade || (int)active.size() > limit * 2 + 64);
         }
     }
-    void setLimit(int n, const SynthSettings &set) { limit = std::max(1, n); if (sounding > limit) steal(set); }
+    void setLimit(int n, const SynthSettings &set) { limit = std::max(1, n); if (sounding > limit) { queue.clear(); steal(set); } }
     void off(Channel &c, int key, const SynthSettings &set) {
         if (set.overrideLength) return;
         int64_t oldest = NEVER;
@@ -395,7 +386,7 @@ public:
 Synth::Synth(const SynthSettings &s, std::shared_ptr<FontList> f) : rate(s.rate), set(s), next(s) {
     const int n = std::max(1, std::min(s.threads, 16)); limitNow = std::max(n, s.voices);
     for (int i = 0; i < n; i++) { parts.emplace_back(new SynthPart(i, n, std::max(1, limitNow / n))); parts[i]->fonts = f; }
-    if (n > 1) crew.reset(new Crew(n));
+    if (n > 1) crew.reset(new Crew(n, true));
     fx.reset(new Effects(rate));
 }
 Synth::~Synth() {}

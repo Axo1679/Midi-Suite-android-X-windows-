@@ -6,6 +6,8 @@ typedef void (^Act)(void); typedef void (^ToInt)(int); typedef void (^ToNum)(dou
 struct Look { UIColor *bg, *text, *dim, *btn, *btnDown, *btnLine, *field, *fieldLine, *accent, *line; bool dark; };
 Look &look();
 void setLook(bool light);
+/// The Combiner's look, and OmniMIDI's.
+void setCombinerLook(void); void setOmniLook(void);
 extern Settings S;
 NSString *ns(const std::string &s);
 UIColor *rgb(int c);
@@ -32,7 +34,8 @@ UIColor *rgb(int c);
 @end
 @interface Btn : UIControl
 @property(nonatomic, copy) Act act;
-@property(nonatomic) BOOL lit, plain, arrow;
+/// strong: in the accent colour.
+@property(nonatomic) BOOL lit, plain, arrow, strong;
 @property(nonatomic, copy) NSString *title;
 - (instancetype)initWith:(NSString *)title act:(Act)a;
 @end
@@ -51,6 +54,18 @@ UIColor *rgb(int c);
 /// A button with a list of choices.
 @interface Combo : Btn
 - (instancetype)initWith:(NSString *)name items:(NSArray<NSString *> *)items at:(int)at act:(ToInt)a;
+@end
+/// A line of text to write in.
+@interface Edit : UITextField <UITextFieldDelegate>
+- (instancetype)initWith:(NSString *)s hint:(NSString *)hint act:(void (^)(NSString *))a;
+@end
+/// A view with a height of its own.
+@interface Pane : UIView
+- (instancetype)initWith:(UIView *)v height:(CGFloat)h;
+@end
+/// An upright slider.
+@interface Tall : UIView
+- (instancetype)initWith:(int)most value:(int)v name:(NSString *)name changed:(ToInt)c;
 @end
 UILabel *text(NSString *s);
 UILabel *note(NSString *s);

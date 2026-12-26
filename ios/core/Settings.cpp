@@ -2,10 +2,10 @@
 
 Settings::Settings() { synthDefaults(); }
 void Settings::synthDefaults() {
-    const int cores = (int)std::thread::hardware_concurrency(); synth = SynthSettings(); synth.voices = cores >= 6 ? 1000 : 500; synth.threads = cores >= 6 ? 4 : cores >= 3 ? 2 : 1; sinc = preload = false; sincPoints = 8; knob = 1;
+    const int cores = (int)std::thread::hardware_concurrency(); synth = SynthSettings(); synth.voices = cores >= 6 ? 1000 : 500; synth.threads = cores >= 6 ? 4 : cores >= 3 ? 2 : 1; sinc = preload = false; autoLoad = true; sincPoints = 8; knob = 1;
 }
 void Settings::playerDefaults() {
-    Settings d; d.synth = synth; d.sinc = sinc; d.preload = preload; d.sincPoints = sincPoints; d.knob = knob; d.volume = volume; d.mute = mute; d.trail.on = trail.on; d.graphs.on = graphs.on; d.view.keyboard = view.keyboard; d.view.noteSpeed = view.noteSpeed; *this = d;
+    Settings d; d.synth = synth; d.sinc = sinc; d.preload = preload; d.autoLoad = autoLoad; d.sincPoints = sincPoints; d.knob = knob; d.volume = volume; d.mute = mute; d.trail.on = trail.on; d.graphs.on = graphs.on; d.view.keyboard = view.keyboard; d.view.noteSpeed = view.noteSpeed; *this = d;
 }
 namespace {
 struct Save {
@@ -33,7 +33,7 @@ void Settings::load(const std::string &text) {
 }
 void Settings::fix() {
     graphs.fix(); view.keys = in(view.keys, 0, 3); view.firstKey = in(view.firstKey, 0, 127); view.lastKey = in(view.lastKey, 0, 127); view.noteSpeed = std::max(0.0005, std::min(1000.0, view.noteSpeed)); if (view.colors.empty()) view.colors = Tint::palette(16);
-    ssPfa = in(ssPfa, 1, 4); ssTrail = in(ssTrail, 1, 4); fpsMode = in(fpsMode, 0, 2); fpsLimit = in(fpsLimit, 10, FPS_MOST); statCorner &= 3; statPx = in(statPx, 6, 40); ahead = in(ahead, 1, 60); minVel = in(minVel, 1, 127); volume = std::max(0.0, std::min(1.0, volume)); skipSecs = std::max(0.1, std::min(600.0, skipSecs));
+    ssPfa = in(ssPfa, 1, 4); ssTrail = in(ssTrail, 1, 4); fpsMode = in(fpsMode, 0, 2); paging = in(paging, 0, 2); fpsLimit = in(fpsLimit, 10, FPS_MOST); statCorner &= 3; statPx = in(statPx, 6, 40); ahead = in(ahead, 1, 60); minVel = in(minVel, 1, 127); volume = std::max(0.0, std::min(1.0, volume)); skipSecs = std::max(0.1, std::min(600.0, skipSecs));
     SynthSettings &s = synth; if (s.rate != 22050 && s.rate != 32000 && s.rate != 44100 && s.rate != 96000) s.rate = 48000;
     s.voices = in(s.voices, 1, 100000); s.threads = in(s.threads, 1, 16); s.maxCpu = in(s.maxCpu, 0, 100); if (sincPoints != 16 && sincPoints != 32 && sincPoints != 64) sincPoints = 8; s.transpose = in(s.transpose, -127, 127);
 }

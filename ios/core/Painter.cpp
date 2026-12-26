@@ -30,7 +30,11 @@ Painter::Painter(const u8 *aura, Graphs::Ruler r) : graphs(std::move(r)), idx(BA
     glGenTextures(1, &ring); glBindTexture(GL_TEXTURE_2D, ring); smooth(); glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, 64, 64, 0, GL_ALPHA, GL_UNSIGNED_BYTE, aura);
     glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_DITHER);
 }
-Painter::~Painter() { big.free(); glDeleteTextures(1, &ring); for (unsigned p : programs) glDeleteProgram(p); }
+void Painter::unseen(int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa) {
+    if (spare.w != w || spare.h != h) { spare.free(); if (!spare.make(w, h)) return; }
+    frame(spare.id, w, h, s, t, song, time, density, set, ssaa); glFinish();
+}
+Painter::~Painter() { big.free(); spare.free(); glDeleteTextures(1, &ring); for (unsigned p : programs) glDeleteProgram(p); }
 
 void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa) {
     int n = 1;

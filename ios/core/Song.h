@@ -25,6 +25,8 @@ class NoteView {
 public:
     explicit NoteView(Notes *n = nullptr) : n(n) {}
     Note &operator[](int64_t i) { if (i < lo || i >= hi) move(i); return base[i - lo]; }
+    /// How many notes from i on are together in memory.
+    int64_t left(int64_t i) { if (i < lo || i >= hi) move(i); return hi - i; }
     void over(Notes *o) { if (n != o) { n = o; lo = hi = 0; keep.reset(); } }
 private:
     void move(int64_t i);
@@ -35,6 +37,10 @@ class Song {
 public:
     /// Most bytes of notes kept in memory; set by the app.
     static int64_t memory;
+    /// Where the notes of songs go that are opened from now on: into a file on storage when they are many beside the memory, always, or never.
+    enum { AUTO, ALWAYS, NEVER }; static std::atomic<int> paging;
+    /// Bytes in the page file; 0: the notes are in memory.
+    int64_t paged() const { return note->onDisk() ? note->count * (int64_t)sizeof(Note) : 0; }
     static std::shared_ptr<Song> load(const std::string &path, const std::string &tmp, const Told &t);
     std::string name;
     /// Microseconds to a unit of time: 10, and more for songs of over five hours.
@@ -64,7 +70,7 @@ private:
     struct Mark { struct At { int64_t pos, tick; int running; }; int64_t tick; int32_t time; std::vector<At> at; std::vector<int32_t> set; };
     void read(const Told &t, const std::string &tmp);
     int64_t usOf(int64_t tick, size_t &tempoAt) const;
-    std::shared_ptr<File> file; std::vector<Span> spans; std::vector<int64_t> tempoSum; int64_t per100 = 0; std::vector<Mark> marks;
+    std::shared_ptr<File> file; std::vector<u8> whole; std::vector<Span> spans; std::vector<int64_t> tempoSum; int64_t per100 = 0; std::vector<Mark> marks;
     int binOf(int64_t us) const { return (int)std::min<int64_t>((int64_t)begun.size() - 1, us / bin); }
 };
 
@@ -80,7 +86,8 @@ public:
     void next();
     /// What each channel (c * 131 + x) was last sent before the next event, or -1. x: controllers, then 128 program, 129 pressure, 130 bend.
     std::vector<int32_t> set;
+    struct Track;
 private:
-    friend class Song; struct Track; struct Merge;
+    friend class Song; struct Merge;
     std::shared_ptr<const Song> song; std::unique_ptr<Merge> m; bool has = false; size_t tempo = 0; int64_t tick = -1;
 };

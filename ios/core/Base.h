@@ -48,12 +48,13 @@ std::string baseName(const std::string &path);
 /// Threads that share out work; the caller takes part.
 class Crew {
 public:
-    explicit Crew(int threads);
+    /// calm: for work that may wait, behind the picture.
+    explicit Crew(int threads, bool calm = false);
     ~Crew();
     void run(int parts, const std::function<void(int)> &job);
     const int size;
     /// Run by each thread as it starts: gives it the right priority.
-    static std::function<void()> begin;
+    static std::function<void(bool calm)> begin;
 private:
     void work();
     std::vector<std::thread> threads; std::mutex m; std::condition_variable go, done;

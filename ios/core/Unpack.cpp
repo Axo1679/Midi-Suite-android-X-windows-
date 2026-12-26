@@ -20,7 +20,7 @@ struct Lzma {
     typedef uint16_t P;
     std::vector<P> lit; P isMatch[12][16], isRep[12], isRep0[12], isRep1[12], isRep2[12], isRep0Long[12][16], slot[4][64], special[115], align[16];
     struct Len { P choice, choice2, low[16][8], mid[16][8], high[256]; } len, repLen;
-    Lzma(size_t dict, const Out &o) : dic(std::max<size_t>(dict, 4096)), out(o) {}
+    Lzma(size_t dict, const Out &o) : dic(std::max<size_t>(dict, 4096) + 32), out(o) {}
     static void half(P *p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = 1024; }
     void reset() {
         lit.assign((size_t)0x300 << (lc + lp), 1024); state = 0; memset(rep, 0, sizeof rep);
@@ -64,7 +64,9 @@ struct Lzma {
             }
             n += 2;
             if (rep[0] >= have || rep[0] >= dic.size() || (uint64_t)n > left) throw Fail(DAMAGED);
-            for (left -= n; n > 0; n--) put(back(rep[0]));
+            left -= n; const size_t d = (size_t)rep[0] + 1;
+            if (pos >= d && pos + n < dic.size()) { u8 *o = dic.data() + pos; const u8 *a = o - d; pos += n; have += n; if (d >= 16 && dic.size() - pos >= 16) { for (int i = 0; i < n; i += 16) memcpy(o + i, a + i, 16); } else for (int i = 0; i < n; i++) o[i] = a[i]; }
+            else for (; n > 0; n--) put(back(rep[0]));
         }
         norm();
     }
@@ -72,60 +74,97 @@ struct Lzma {
 }
 static uint64_t vli(const u8 *&p, const u8 *end) { uint64_t v = 0; for (int i = 0; i < 9; i++) { if (p >= end) throw Fail(DAMAGED); u8 c = *p++; v |= (uint64_t)(c & 127) << 7 * i; if (c < 128) return v; } throw Fail(DAMAGED); }
 
+/// One block, from p on; its unpacked bytes go to out. kind: the stream's kind of checksum. Returns where the next begins.
+static const u8 *block(const u8 *p, const u8 *end, int kind, const Out &out) {
+    static const int SUM[16] = { 0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64 }; const int sum = SUM[kind];
+    const u8 *start = p; const int hs = (*p + 1) * 4; if (end - p < hs) throw Fail(DAMAGED);
+    const u8 *h = p + 1, *he = p + hs - 4; const int flags = *h++;
+    if (crc32(0, p, (uInt)(hs - 4)) != le32(he)) throw Fail(DAMAGED);
+    if (flags & 0x40) vli(h, he);
+    if (flags & 0x80) vli(h, he);
+    if ((flags & 3) != 0) throw Fail("This .xz file uses a filter that can't be undone here.");
+    uint64_t id = vli(h, he), size = vli(h, he); if (id != 0x21 || size != 1 || h >= he) throw Fail(DAMAGED);
+    const int b = *h & 63; if (b > 40) throw Fail(DAMAGED);
+    uint64_t dict = b == 40 ? 0xFFFFFFFFull : (uint64_t)(2 | (b & 1)) << (b / 2 + 11);
+    if (dict > 1ull << 30) throw Fail("This archive needs more memory than there is.");
+    p += hs;
+    uint32_t crc = 0; Out o = [&](const u8 *x, size_t k) { if (kind == 1) crc = (uint32_t)crc32(crc, x, (uInt)k); out(x, k); };
+    Lzma z((size_t)dict, o); bool props = false;
+    while (true) {
+        if (p >= end) throw Fail(DAMAGED);
+        const int c = *p++;
+        if (c == 0) break;
+        if (c < 0x80) {         // stored
+            if (c > 2 || end - p < 2) throw Fail(DAMAGED);
+            int k = (p[0] << 8 | p[1]) + 1; p += 2; if (end - p < k) throw Fail(DAMAGED);
+            if (c == 1) z.have = 0;
+            while (k--) z.put(*p++);
+            continue;
+        }
+        if (end - p < 5) throw Fail(DAMAGED);
+        const uint32_t un = ((c & 31) << 16 | p[0] << 8 | p[1]) + 1, pk = (p[2] << 8 | p[3]) + 1; p += 4; const int r = c >> 5 & 3;
+        if (r == 3) z.have = 0;
+        if (r >= 2) { int q = *p++; if (q >= 225) throw Fail(DAMAGED); z.lc = q % 9; q /= 9; z.lp = q % 5; z.pb = q / 5; props = true; }
+        if (!props || end - p < (int64_t)pk) throw Fail(DAMAGED);
+        if (r >= 1) z.reset();
+        z.start(p, p + pk); z.run(un); p += pk;
+    }
+    z.flush();
+    while ((p - start) & 3) { if (p >= end || *p++) throw Fail(DAMAGED); }
+    if (end - p < sum) throw Fail(DAMAGED);
+    if (kind == 1 && le32(p) != crc) throw Fail(DAMAGED);
+    return p + sum;
+}
 void unxz(const u8 *d, int64_t n, const Out &out) {
     const u8 *p = d, *end = d + n;
     while (p < end) {           // (streams one after another)
         if (end - p < 12 || memcmp(p, "\xFD" "7zXZ", 6) != 0) throw Fail(DAMAGED);
-        static const int SUM[16] = { 0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64 }; const int sum = SUM[p[7] & 15]; const int kind = p[7] & 15;
-        p += 12;
-        uint64_t records = 0;
-        while (true) {
-            if (p >= end) throw Fail(DAMAGED);
-            if (*p == 0) break;
-            const u8 *start = p; const int hs = (*p + 1) * 4; if (end - p < hs) throw Fail(DAMAGED);
-            const u8 *h = p + 1, *he = p + hs - 4; const int flags = *h++;
-            if (crc32(0, p, (uInt)(hs - 4)) != le32(he)) throw Fail(DAMAGED);
-            if (flags & 0x40) vli(h, he);
-            if (flags & 0x80) vli(h, he);
-            if ((flags & 3) != 0) throw Fail("This .xz file uses a filter that can't be undone here.");
-            uint64_t id = vli(h, he), size = vli(h, he); if (id != 0x21 || size != 1 || h >= he) throw Fail(DAMAGED);
-            const int b = *h & 63; if (b > 40) throw Fail(DAMAGED);
-            uint64_t dict = b == 40 ? 0xFFFFFFFFull : (uint64_t)(2 | (b & 1)) << (b / 2 + 11);
-            if (dict > 1ull << 30) throw Fail("This archive needs more memory than there is.");
-            p += hs;
-            uint32_t crc = 0; Out o = [&](const u8 *x, size_t k) { if (kind == 1) crc = (uint32_t)crc32(crc, x, (uInt)k); out(x, k); };
-            Lzma z((size_t)dict, o); bool props = false;
-            while (true) {
-                if (p >= end) throw Fail(DAMAGED);
-                const int c = *p++;
-                if (c == 0) break;
-                if (c < 0x80) {         // stored
-                    if (c > 2 || end - p < 2) throw Fail(DAMAGED);
-                    int k = (p[0] << 8 | p[1]) + 1; p += 2; if (end - p < k) throw Fail(DAMAGED);
-                    if (c == 1) z.have = 0;
-                    while (k--) z.put(*p++);
-                    continue;
-                }
-                if (end - p < 5) throw Fail(DAMAGED);
-                const uint32_t un = ((c & 31) << 16 | p[0] << 8 | p[1]) + 1, pk = (p[2] << 8 | p[3]) + 1; p += 4; const int r = c >> 5 & 3;
-                if (r == 3) z.have = 0;
-                if (r >= 2) { int q = *p++; if (q >= 225) throw Fail(DAMAGED); z.lc = q % 9; q /= 9; z.lp = q % 5; z.pb = q / 5; props = true; }
-                if (!props || end - p < (int64_t)pk) throw Fail(DAMAGED);
-                if (r >= 1) z.reset();
-                z.start(p, p + pk); z.run(un); p += pk;
-            }
-            z.flush();
-            while ((p - start) & 3) { if (p >= end || *p++) throw Fail(DAMAGED); }
-            if (end - p < sum) throw Fail(DAMAGED);
-            if (kind == 1 && le32(p) != crc) throw Fail(DAMAGED);
-            p += sum; records++;
-        }
+        const int kind = p[7] & 15; p += 12; uint64_t records = 0;
+        while (true) { if (p >= end) throw Fail(DAMAGED); if (*p == 0) break; p = block(p, end, kind, out); records++; }
         const u8 *index = p++; if (vli(p, end) != records) throw Fail(DAMAGED);
         for (uint64_t i = 0; i < records; i++) { vli(p, end); vli(p, end); }
         while ((p - index) & 3) p++;
         p += 4 + 12; if (p > end) throw Fail(DAMAGED);
         while (end - p >= 4 && le32(p) == 0) p += 4;
     }
+}
+struct Piece { const u8 *at; uint64_t size, to; int kind; };
+/// The blocks of an .xz file whose streams all say where theirs are; none where that can't be relied on.
+static std::vector<Piece> pieces(const u8 *d, int64_t n) {
+    std::vector<Piece> all; const u8 *end = d + n;
+    try {
+        while (end > d) {        // (from the last stream back)
+            while (end - d >= 4 && le32(end - 4) == 0) end -= 4;
+            if (end - d < 32 || end[-2] != 'Y' || end[-1] != 'Z') return {};
+            const int64_t is = ((int64_t)le32(end - 8) + 1) * 4; const u8 *ix = end - 12 - is; if (ix < d + 12 || *ix != 0) return {};
+            const u8 *p = ix + 1; const uint64_t many = vli(p, end - 12); if (many > (uint64_t)is) return {}; std::vector<Piece> mine; int64_t back = 0;
+            for (uint64_t i = 0; i < many; i++) { const uint64_t a = vli(p, end - 12), b = vli(p, end - 12); if (a > (uint64_t)n) return {}; mine.push_back({ nullptr, b, 0, 0 }); mine.back().to = back; back += (int64_t)((a + 3) & ~3ull); }
+            const u8 *s = ix - back; if (back > n || s - 12 < d || memcmp(s - 12, "\xFD" "7zXZ", 6) != 0) return {};
+            for (Piece &x : mine) { x.at = s + x.to; x.kind = s[-5] & 15; }
+            all.insert(all.begin(), mine.begin(), mine.end()); end = s - 12;
+        }
+    } catch (const Fail &) { return {}; }
+    uint64_t to = 0; for (Piece &x : all) { x.to = to; to += x.size; if (to > 1ull << 46) return {}; } return all;
+}
+/// The same into a file, the blocks side by side. False: it is one block, or can't be done so.
+static bool unxz(const u8 *d, int64_t n, int fd, const std::function<bool(int64_t)> &at) {
+    const std::vector<Piece> all = pieces(d, n); if (all.size() < 2) return false;
+    Crew crew(std::max(1, std::min(8, (int)std::thread::hardware_concurrency()))); std::atomic<int64_t> done{0}; std::atomic<bool> stop{false}; std::exception_ptr bad; std::mutex m; const auto me = std::this_thread::get_id();
+    crew.run((int)all.size(), [&](int i) {
+        if (stop) return;
+        try {
+            const Piece &x = all[(size_t)i]; uint64_t have = 0;
+            block(x.at, d + n, x.kind, [&](const u8 *b, size_t k) {
+                if (stop) throw Cancelled();
+                if (have + k > x.size) throw Fail(DAMAGED);
+                for (size_t w = 0; w < k; ) { const ssize_t r = pwrite(fd, b + w, k - w, (off_t)(x.to + have + w)); if (r <= 0) throw Fail("Not enough free storage to unpack this song."); w += (size_t)r; }
+                have += k; done += (int64_t)k; if (std::this_thread::get_id() == me && !at(done)) throw Cancelled();
+            });
+            if (have != x.size) throw Fail(DAMAGED);
+        } catch (...) { std::lock_guard<std::mutex> l(m); if (!bad) bad = std::current_exception(); stop = true; }
+    });
+    if (bad) std::rethrow_exception(bad);
+    return true;
 }
 
 // ------------------------------------------------------------------ gz and zip (with the system's zlib)
@@ -204,7 +243,7 @@ Found unpackSong(const std::string &path, const std::string &tmp, const Told &t)
             if ((done += c) >= look) { look = done + (1 << 24); if (t.at && !t.at("Unpacking (" + std::to_string(done >> 20) + " MB)", 0)) throw Cancelled(); }
         };
         try {
-            if (k == 1) unxz(d, n, out); else if (k == 2) inflateTo(d, n, 31, out); else { f.name = unzip(d, n, t, out, &want); if (crc != want) throw Fail(DAMAGED); }
+            if (k == 1) { if (!unxz(d, n, fileno(o), [&](int64_t a) { if (a < look) return true; look = a + (1 << 24); return !t.at || t.at("Unpacking (" + std::to_string(a >> 20) + " MB)", 0); })) unxz(d, n, out); } else if (k == 2) inflateTo(d, n, 31, out); else { f.name = unzip(d, n, t, out, &want); if (crc != want) throw Fail(DAMAGED); }
             if (fclose(o) != 0) { o = nullptr; throw Fail("Not enough free storage to unpack this song."); }
             o = nullptr;
             if (k != 3 && isPacked(f.name)) f.name = f.name.substr(0, f.name.find_last_of('.'));

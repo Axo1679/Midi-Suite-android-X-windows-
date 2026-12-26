@@ -7,7 +7,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import "Fonts.h"
 #import "Output.h"
-#import "Screen.h"
+#import "Home.h"
+#include "../core/Pace.h"
 
 void saveSettings(void) { [NSUserDefaults.standardUserDefaults setObject:ns(S.save()) forKey:@"settings"]; }
 static UIFont *letters(CGFloat px) { return [UIFont systemFontOfSize:px]; }
@@ -17,7 +18,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 
 @implementation Picture {
     EAGLContext *_gl; GLuint _frame, _color, _depth; GLint _w, _h; CADisplayLink *_link; std::unique_ptr<Painter> _painter; std::shared_ptr<Song> _song; std::unique_ptr<Scene> _scene; std::unique_ptr<Trail> _trail; std::function<int64_t()> _clock; Act _after;
-    BOOL _running, _dirty, _away, _sized; int _frames; double _since, _due; int _ease, _slow, _good; int64_t _was;
+    BOOL _running, _dirty, _away, _sized; int _frames; double _since; Pace _pace; int _ease, _slow, _good; int64_t _was;
 }
 + (Class)layerClass { return CAEAGLLayer.class; }
 - (instancetype)initWithFrame:(CGRect)f {
@@ -40,7 +41,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 - (void)setClock:(std::function<int64_t()>)c { _clock = c; }
 - (void)setAfter:(Act)a { _after = [a copy]; }
 - (const std::vector<Graphs::Text> &)texts { return _painter->graphs.texts; }
-- (void)running:(BOOL)on { _running = on; _since = 0; _due = 0; if (!on) _fps = 0; [self redraw]; }
+- (void)running:(BOOL)on { _running = on; _since = 0; if (!on) _fps = 0; [self redraw]; }
 - (void)redraw { _dirty = YES; if (!_away) _link.paused = NO; }
 - (void)away:(BOOL)away { _away = away; if (away) { _link.paused = YES; [EAGLContext setCurrentContext:_gl]; glFinish(); } else [self redraw]; }
 - (void)layoutSubviews {
@@ -59,16 +60,28 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 }
 /// Twice a second, with the frames that came.
 - (void)judge {
-    const double full = S.fpsMode == Settings::LIMIT ? MIN(S.fpsLimit, 60) : 60;
+    const double full = S.fpsMode == Settings::LIMIT ? MIN(S.fpsLimit, 60) : 60; if (S.fpsMode != Settings::SCREEN && _painter->used == 1) { _slow = _good = 0; return; }
     if (_fps < full * 0.85) { _good = 0; if (++_slow >= (_fps < full / 2 ? 2 : 3) && _painter->used > 1) { _ease += _fps < full / 4 ? 2 : 1; _slow = 0; } } else { _slow = 0; if (_ease > 0 && ++_good >= 40) { _ease--; _good = 0; } }
 }
 - (void)due {
-    if (_running && S.fpsMode == Settings::LIMIT) {
-        const double t = _link.timestamp, step = 1.0 / S.fpsLimit; if (_due == 0 || fabs(t - _due) > 2 * step) _due = t;
-        if (t < _due - 0.002) return;
-        _due += step;
-    }
-    [self draw]; if (!_running && !_dirty) _link.paused = YES;
+    if (!_running) { [self draw]; if (!_dirty) _link.paused = YES; return; }
+    // over the screen's rate the pictures in between are drawn all the same, and only the last one is shown: iOS shows no more
+    const double rate = 1 / MAX(0.001, _link.duration), end = CACurrentMediaTime() + 0.85 / rate; int n = _pace.due(_link.timestamp, rate, S.fpsMode == Settings::LIMIT ? S.fpsLimit : S.fpsMode == Settings::UNLIMITED ? -1 : 0); if (n == 0) return;
+    for (double cost = 0; n > 1; n--) { const double a = CACurrentMediaTime(); if (a + cost * 2 > end) break; [self unseen:_song && _clock ? _clock() : 0]; cost = MAX(cost, CACurrentMediaTime() - a); _frames++; }
+    [self draw];
+}
+- (void)unseen:(int64_t)t { if (!_sized || _away) return; [EAGLContext setCurrentContext:_gl]; try { _painter->unseen(_w, _h, _scene.get(), _trail.get(), _song.get(), t, (float)_scale, S, [self smooth]); } catch (const std::bad_alloc &) { } }
+- (void)warm {
+    if (!_song || !_song->notes) return;
+    const int64_t span = (int64_t)(3e6 * S.view.noteSpeed), all = MAX((int64_t)1, _song->totalUs); const int parts = 6;
+    for (int p = 0; p < parts; p++) { int64_t best = all * p / parts, most = -1; for (int i = 0; i < 300; i++) { const int64_t t = all * p / parts + all / parts * i / 300, n = _song->passed(t + span) - _song->passed(t) + _song->polyphony(t); if (n > most) { most = n; best = t; } } [self unseen:best]; }
+    [self unseen:0]; [self redraw];
+}
+- (CGRect)graphs {
+    const Graphs &g = _painter->graphs; if (g.rect.empty()) return CGRectZero;
+    float a = 1e9f, b = a, c = 0, d = 0; for (size_t i = 0; i + 3 < g.rect.size(); i += 4) { a = MIN(a, g.rect[i]); b = MIN(b, g.rect[i + 1]); c = MAX(c, g.rect[i] + g.rect[i + 2]); d = MAX(d, g.rect[i + 1] + g.rect[i + 3]); }
+    for (const Graphs::Text &t : g.texts) { a = MIN(a, t.x); b = MIN(b, t.y); c = MAX(c, t.x + t.px * 0.7f * t.s.size()); d = MAX(d, t.y + t.px * 1.4f); }
+    return CGRectMake(floor(a / _scale), floor(b / _scale), ceil((c - a) / _scale) + 2, ceil((d - b) / _scale) + 2);
 }
 - (void)draw {
     if (!_sized || _away) return;
@@ -159,12 +172,12 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 @end
 @implementation Screen {
     Picture *_picture; Words *_box, *_plots; UIView *_main; Column *_tools; Flow *_flow; Row *_menus; Icon *_play, *_pause, *_mute, *_deep, *_graphs; Bar *_vol, *_speed, *_notes, *_pos; Num *_speedBox, *_notesBox; PrefsPage *_prefs; Cover *_loading; UILabel *_loadText; NSTimer *_timer; UIView *_top;
-    std::shared_ptr<Song> _song; std::unique_ptr<Player> _player; std::unique_ptr<Output> _out; std::string _stat[Stats::LINES]; double _rate; BOOL _full, _forFonts; std::atomic<int> _load; std::shared_ptr<std::atomic<bool>> _stop; NSFileCoordinator *_waiting;
+    std::shared_ptr<Song> _song; std::unique_ptr<Player> _player; std::unique_ptr<Output> _out; std::string _stat[Stats::LINES]; double _rate, _plotted, _waitFrom; BOOL _start; BOOL _full, _forFonts; std::atomic<int> _load; std::shared_ptr<std::atomic<bool>> _stop; NSFileCoordinator *_waiting; std::unique_ptr<Player> _tryPlayer; std::unique_ptr<Output> _tryOut; int _tries;
 }
 - (void)viewDidLoad {
     [super viewDidLoad]; _rate = 1; _picture = [Picture new]; _box = [Words new]; _plots = [Words new]; __weak Screen *me = self;
     [_picture setClock:[me]() -> int64_t { Screen *s = me; return s && s->_player ? s->_player->time() : 0; }];
-    [_picture setAfter:^{ Screen *s = me; if (s && S.graphs.on && s->_song) [s->_plots setNeedsDisplay]; }];
+    [_picture setAfter:^{ Screen *s = me; const double t = CACurrentMediaTime(); if (s && S.graphs.on && s->_song && t - s->_plotted > 0.045) { s->_plotted = t; [s placePlots]; } }];
     _box.draw = ^(CGSize z) { [me drawBox:z]; }; _plots.draw = ^(CGSize z) { [me drawPlots]; };
     UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]; t.numberOfTapsRequired = 2; [_picture addGestureRecognizer:t];
     Fonts::changed = [me] { Screen *s = me; if (!s) return; if (s->_player && !Fonts::loading) s->_player->fonts(Fonts::now); if (s->_prefs) [NSNotificationCenter.defaultCenter postNotificationName:@"fonts" object:nil]; };
@@ -200,18 +213,19 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
     [super viewDidLayoutSubviews]; const CGRect all = self.view.bounds; const UIEdgeInsets e = [self safe]; CGRect in = UIEdgeInsetsInsetRect(all, e); if (_full && !S.keepToolbar) in = all;
     // the settings that change the picture go beside it where there is room, so it can be seen as they change
     CGRect side = in; if (_prefs && [_prefs beside]) { if (in.size.width >= 840) { side.size.width = round(in.size.width * 0.44); side.origin.x = CGRectGetMaxX(in) - side.size.width; in.size.width -= side.size.width; } else if (in.size.height >= 900) { side.size.height = round(in.size.height * 0.45); side.origin.y = CGRectGetMaxY(in) - side.size.height; in.size.height -= side.size.height; } }
-    _main.frame = in; _prefs.frame = side; _loading.frame = all; CGFloat y = 0; const CGFloat w = in.size.width; _menus.hidden = _full; _tools.hidden = _full && !S.keepToolbar;
+    _main.frame = in; _prefs.frame = side; CGFloat y = 0; const CGFloat w = in.size.width; _menus.hidden = _full; _tools.hidden = _full && !S.keepToolbar;
     if (!_menus.hidden) { const CGSize z = [_menus sizeThatFits:CGSizeMake(w, 100)]; _menus.frame = CGRectMake(4, 0, MIN(w, z.width), z.height); y = z.height; }
     if (!_tools.hidden) { const CGFloat h = [_tools sizeThatFits:CGSizeMake(w, 1000)].height; _tools.frame = CGRectMake(0, y, w, h); y += h; }
-    _picture.frame = CGRectMake(0, y, w, MAX(1, in.size.height - y)); _plots.frame = _picture.frame; [self shown];
+    _picture.frame = CGRectMake(0, y, w, MAX(1, in.size.height - y)); [self shown];
 }
 - (void)tapped { if (_song) [self full:!_full]; }
-- (void)full:(BOOL)f { _full = f; [self setNeedsStatusBarAppearanceUpdate]; if (@available(iOS 11.0, *)) [self setNeedsUpdateOfHomeIndicatorAutoHidden]; [self.view setNeedsLayout]; }
+- (void)full:(BOOL)f { _full = f; [Home.now full:f]; [self.view setNeedsLayout]; }
+- (void)leaveFull { if (_full) [self full:NO]; }
 
 // ------------------------------------------------------------------ the words
 
 - (void)shown {
-    [_picture redraw]; _plots.hidden = !(S.graphs.on && _song); [_plots setNeedsDisplay]; _box.hidden = !_song || !S.stats; if (_box.hidden) return;
+    [_picture redraw]; _plots.hidden = !(S.graphs.on && _song); [self placePlots]; _box.hidden = !_song || !S.stats; if (_box.hidden) return;
     const int64_t t = _player ? _player->time() : 0; Stats::values(_stat, *_song, t, _picture.fps);
     if (_player) { _stat[9] = decimal(_player->bufferedSecs(), 1) + "/" + decimal(_player->ringSecs(), 0) + " s"; _stat[10] = std::to_string((int)lround(_player->degradedShare() * 100)) + "%"; _stat[11] = count(_player->voices()); _stat[12] = decimal(_player->load() * 100, 1) + "%"; }
     const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); CGFloat most = 0; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) most = MAX(most, textWidth(@(Stats::LABELS[i]), f) + textWidth(ns(_stat[i]), f) + 12 * k);
@@ -223,7 +237,8 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
     const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); if (S.statBack) { [[UIColor colorWithWhite:0 alpha:0.5] setFill]; UIRectFillUsingBlendMode(CGRectMake(0, 0, z.width, z.height), kCGBlendModeNormal); }
     CGFloat y = 3 * k; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) { NSString *v = ns(_stat[i]); const CGFloat at = y + 13 * k - f.ascender; [self write:@(Stats::LABELS[i]) x:6 * k y:at font:f color:UIColor.whiteColor shadow:k]; [self write:v x:z.width - 6 * k - textWidth(v, f) y:at font:f color:UIColor.whiteColor shadow:k]; y += 16 * k; }
 }
-- (void)drawPlots { const CGFloat s = _picture.scale; for (const Graphs::Text &t : [_picture texts]) { UIFont *f = letters(t.px / s); [self write:ns(t.s) x:t.x / s y:(t.y + t.px * 0.95) / s - f.ascender font:f color:rgb(t.rgb) shadow:t.px / 15 / s]; } }
+- (void)placePlots { CGRect g = [_picture graphs]; g.origin.x += _picture.frame.origin.x; g.origin.y += _picture.frame.origin.y; if (!CGRectEqualToRect(g, _plots.frame)) _plots.frame = g; [_plots setNeedsDisplay]; }        // (only as large as the graphs: it is drawn anew each time)
+- (void)drawPlots { const CGFloat s = _picture.scale; const CGPoint at = CGPointMake(_plots.frame.origin.x - _picture.frame.origin.x, _plots.frame.origin.y - _picture.frame.origin.y); for (const Graphs::Text &t : [_picture texts]) { UIFont *f = letters(t.px / s); [self write:ns(t.s) x:t.x / s - at.x y:(t.y + t.px * 0.95) / s - f.ascender - at.y font:f color:rgb(t.rgb) shadow:t.px / 15 / s]; } }
 
 // ------------------------------------------------------------------ playing
 
@@ -234,6 +249,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 - (void)setNotes:(double)n { S.view.noteSpeed = MAX(0.0005, MIN(1000, n)); _notes.value = Speeds::noteSlider(S.view.noteSpeed); _notesBox.text = [ns(decimal(0.06 / S.view.noteSpeed, 3)) stringByAppendingString:@"x"]; [self shown]; }
 - (void)setPaused:(BOOL)p {
     if (!_player || (bool)p == _player->paused()) return;
+    if (!p) [self endTest];
     if (!_player->setPaused(p)) { tell(@"No sound output", @"iOS did not let the sound start. Another app may be using it: try again."); return; }
     if (p) [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
     [_picture running:!p]; UIApplication.sharedApplication.idleTimerDisabled = !p; [self buttons]; [self shown];
@@ -242,6 +258,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 - (void)skip:(int)d { if (_player) { _player->seek(_player->time() + (int64_t)(d * S.skipSecs * 1e6)); [self shown]; } }
 - (void)tick {
     if (!_player) return;
+    if (_start) { if (!_player->ready() && CACurrentMediaTime() - _waitFrom < 10) return; _start = NO; [self showLoading:nil]; [self setPaused:NO]; }        // (the first seconds of sound are made)
     if (_player->ended()) [self setPaused:YES];
     if (!_pos.tracking) _pos.value = (float)((_player->time() - _player->startUs()) * 10000.0 / MAX((int64_t)1, _player->endUs() - _player->startUs()));
     if (!_player->paused()) { [self shown]; }
@@ -249,17 +266,34 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 - (void)interrupted:(NSNotification *)n { if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan) dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; }); }
 - (void)route:(NSNotification *)n { if ([n.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; }); }      // (headphones pulled out)
 - (void)lost { dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; [self heard:YES]; }); }
-- (void)away:(BOOL)away { if (away) { [self setPaused:YES]; saveSettings(); } [_picture away:away]; }
+- (void)away:(BOOL)away { if (away) { if (_start) { _start = NO; [self showLoading:nil]; } [self setPaused:YES]; saveSettings(); } [_picture away:away]; }
 - (int)screenRate { return [_picture screenRate]; }
+- (int64_t)paged { return _song ? _song->paged() : -1; }
+- (void)pauseNow { if (_start) { _start = NO; [self showLoading:nil]; } [self setPaused:YES]; }
+- (void)test {
+    if (_tryPlayer) return;
+    if (!Fonts::now->playable()) { tell(@"Test the synthesizer", @"No SoundFont is loaded. Add one in the Lists editor first."); return; }
+    [self pauseNow];
+    // (C E G C, one after another, as a small MIDI file: 480 to a beat, two beats a second)
+    static const u8 M[] = { 'M','T','h','d',0,0,0,6,0,0,0,1,1,0xE0, 'M','T','r','k',0,0,0,45, 0,0xFF,3,0, 0,0x90,60,100, 0x81,0x53,0x90,64,100, 0x81,0x53,0x90,67,100, 0x81,0x53,0x90,72,100, 0x8B,0x40,0x80,60,0, 0,0x80,64,0, 0,0x80,67,0, 0,0x80,72,0, 0x8C,0,0xFF,0x2F,0 };
+    NSString *f = [NSTemporaryDirectory() stringByAppendingPathComponent:@"song-test.mid"]; [[NSData dataWithBytes:M length:sizeof M] writeToFile:f atomically:YES];
+    try {
+        Told t; t.at = [](const std::string &, int) { return true; }; t.choose = [](const std::vector<std::string> &) { return 0; }; SynthSettings s = S.forSynth();
+        _tryPlayer.reset(new Player(Song::load(f.fileSystemRepresentation, NSTemporaryDirectory().fileSystemRepresentation, t), s, Fonts::now, 1)); _tryOut.reset(new Output(_tryPlayer.get(), s.rate)); Output *o = _tryOut.get(); _tryPlayer->startOutput = [o] { return o->start(); }; _tryPlayer->stopOutput = [o] { o->stop(); };
+        _tryPlayer->setVolume(1, false); _tryPlayer->seek(0); if (!_tryPlayer->setPaused(false)) tell(@"No sound output", @"iOS did not let the sound start. Another app may be using it: try again.");
+    } catch (const std::exception &e) { [self endTest]; tell(@"Test the synthesizer", ns(e.what())); return; }
+    const int mine = ++_tries; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)5e9), dispatch_get_main_queue(), ^{ if (self->_tries == mine) [self endTest]; });
+}
+- (void)endTest { if (_tryPlayer) _tryPlayer->setPaused(true); _tryPlayer.reset(); _tryOut.reset(); }
 
-- (void)closeSong { if (_player) { [self setPaused:YES]; _player.reset(); _out.reset(); } _song.reset(); [_picture song:nullptr]; self.title = nil; [self buttons]; [self shown]; }
+- (void)closeSong { _start = NO; if (_player) { [self setPaused:YES]; _player.reset(); _out.reset(); } _song.reset(); [_picture song:nullptr]; self.title = nil; [self buttons]; [self shown]; }
 - (void)make:(int64_t)at has:(BOOL)has paused:(BOOL)paused {
     _player.reset(); _out.reset(); SynthSettings s = S.forSynth();
     try { _player.reset(new Player(_song, s, Fonts::now, S.prerender ? S.ahead : 0.25)); } catch (std::exception &) { _player.reset(); [self closeSong]; tell(@"Not enough memory", @"Close other apps, or lower \"Render ahead\" in Preferences > Audio."); return; }
     _out.reset(new Output(_player.get(), s.rate)); Output *o = _out.get(); _player->startOutput = [o] { return o->start(); }; _player->stopOutput = [o] { o->stop(); };
     [self limits]; _player->setSpeed(_rate); _player->setVolume(S.volume, S.mute); if (has) _player->seek(at);
-    [self buttons]; [self shown]; [self tick]; if (!paused) [self setPaused:NO];
-    if (!Fonts::loading && !Fonts::now->playable()) tell(@"No SoundFont loaded", @"The song will be silent. Add an .sf2 or .sf2v2 file in Preferences > SoundFonts.");
+    [self buttons]; [self shown]; [self tick]; if (!paused) { _start = YES; _waitFrom = CACurrentMediaTime(); [self showLoading:@"Getting ready to play..."]; }
+    if (!Fonts::loading && !Fonts::now->playable()) tell(@"No SoundFont loaded", @"The song will be silent. Add an .sf2 or .sf2v2 file in OmniMIDI > Lists editor.");
 }
 - (void)limits { if (!_player) return; _player->minVelocity = S.velFloor ? S.minVel : 0; _player->collapse = S.collapse; _player->degradeOn = S.prerender && S.degrade; _player->maxCpu = S.prerender ? 0 : S.synth.maxCpu; }
 - (void)seen { _deep.lit = S.trail.on; _graphs.lit = S.graphs.on; [self.view setNeedsLayout]; [self shown]; }
@@ -283,7 +317,8 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
     });
 }
 - (void)openURL:(NSURL *)u {
-    NSString *end = u.pathExtension.lowercaseString; if ([end isEqualToString:@"sf2"] || [end isEqualToString:@"sf2v2"]) { [self import:@[ u ]]; return; }
+    NSString *end = u.pathExtension.lowercaseString; if ([end isEqualToString:@"sf2"] || [end isEqualToString:@"sf2v2"]) { [Home.now show:2 page:0]; [self import:@[ u ]]; return; }
+    if (Home.now.shown != 0) [Home.now show:0 page:-1];
     [self open:u start:YES];
 }
 - (void)open:(NSURL *)u start:(BOOL)start {
@@ -303,7 +338,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
             if (self->_load != id) return;
             [self showLoading:nil]; if (cut) return;
             if (!got) { tell([NSString stringWithFormat:@"Can't open %@", name], why); return; }
-            [self closeSong]; self->_song = got; [self->_picture song:got]; self.title = ns(got->name); [self make:0 has:NO paused:!start || S.startPaused];
+            [self closeSong]; self->_song = got; [self->_picture song:got]; [self.view layoutIfNeeded]; [self->_picture warm]; self.title = ns(got->name); [self make:0 has:NO paused:!start || S.startPaused];
         });
     });
 }
@@ -319,8 +354,8 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 - (void)showLoading:(NSString *)s {
     [_loading removeFromSuperview]; _loading = nil; _loadText = nil; if (!s) return;
     __weak Screen *me = self; Column *c = [Column new]; _loadText = text(s); [c add:_loadText top:0]; UIActivityIndicatorView *y = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:look().dark ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray]; [y startAnimating]; [c add:y top:14];
-    [c add:[[Btn alloc] initWith:@"Cancel" act:^{ Screen *x = me; if (!x) return; x->_load++; if (x->_stop) *x->_stop = true; [x->_waiting cancel]; [x showLoading:nil]; }] top:14];
-    _loading = [[Cover alloc] initWith:c width:340]; [self.view addSubview:_loading]; [self.view setNeedsLayout];
+    [c add:[[Btn alloc] initWith:@"Cancel" act:^{ Screen *x = me; if (!x) return; x->_load++; if (x->_stop) *x->_stop = true; [x->_waiting cancel]; x->_start = NO; [x showLoading:nil]; }] top:14];
+    _loading = [[Cover alloc] initWith:c width:340]; UIView *v = Home.now.view ?: self.view; _loading.frame = v.bounds; _loading.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight; [v addSubview:_loading];
 }
 
 // ------------------------------------------------------------------ menus
@@ -331,7 +366,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
         case 0: a = _player ? @[ @"Play Song...", @"Play the demo song", @"Close File" ] : @[ @"Play Song...", @"Play the demo song" ]; break;
         case 1: a = @[ @"Play/Pause", @"Stop", @"Skip Fwd", @"Skip Back", @"Faster Playback", @"Slower Playback", @"Reset", @"Faster Notes", @"Slower Notes", @"Volume Up", @"Volume Down", @"Mute" ]; break;
         case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit..." ]; break;
-        case 3: a = @[ @"Preferences...", @"SoundFonts...", @"Synthesizer settings..." ]; break;
+        case 3: a = @[ @"Preferences..." ]; break;
         default: [self about]; return;
     }
     choose(at, nil, a, ^(int i) { if (i >= 0) [self command:n * 100 + i]; });
@@ -348,7 +383,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
         case 109: S.volume = MIN(1, S.volume + 0.1); [self volume]; break; case 110: S.volume = MAX(0, S.volume - 0.1); [self volume]; break; case 111: S.mute = !S.mute; [self volume]; break;
         case 200: S.keepToolbar = !S.keepToolbar; [self.view setNeedsLayout]; break; case 201: S.view.keyboard = !S.view.keyboard; [self seen]; break; case 202: [self full:YES]; break;
         case 203: S.trail.on = !S.trail.on; [self seen]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break;
-        case 300: [self prefs:0]; break; case 301: [self prefs:7]; break; case 302: [self prefs:8]; break; case 400: [self about]; break;
+        case 300: [self prefs:0]; break; case 301: [Home.now show:2 page:0]; break; case 302: [Home.now show:2 page:1]; break; case 400: [self about]; break;
         default: break;
     }
     saveSettings();
@@ -357,12 +392,12 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
     NSString *t = [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"about" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil] ?: @""; Column *c = [Column new]; __block Cover *v; UILabel *h = text(@"About MIDI Suite"); h.font = [UIFont boldSystemFontOfSize:17]; [c add:h top:0]; [c add:note(t) top:10];
     [c add:[[Btn alloc] initWith:@"OK" act:^{ [v removeFromSuperview]; v = nil; }] top:14]; v = [[Cover alloc] initWith:c width:640]; v.frame = self.view.bounds; v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight; [self.view addSubview:v];
 }
-- (void)prefs:(int)n { if (_full) [self full:NO]; if (!_prefs) { _prefs = [[PrefsPage alloc] initWith:self]; [self.view insertSubview:_prefs aboveSubview:_main]; } [_prefs tab:n]; [self.view setNeedsLayout]; }
+- (void)prefs:(int)n { if (_full) [self full:NO]; if (!_prefs) { _prefs = [[PrefsPage alloc] initWith:self omni:NO]; [self.view insertSubview:_prefs aboveSubview:_main]; } [_prefs tab:n]; [self.view setNeedsLayout]; }
 - (void)closePrefs { [_prefs endEditing:YES]; const BOOL re = _prefs.restart, theme = _prefs.theme; [_prefs removeFromSuperview]; _prefs = nil; saveSettings(); if (theme) [self rebuild]; [self heard:re]; [self.view setNeedsLayout]; [self seen]; [self becomeFirstResponder]; }
 
 /// The original's keys, for a keyboard.
 - (NSArray<UIKeyCommand *> *)keyCommands {
-    if (_prefs || _loading || self.presentedViewController || _speedBox.isFirstResponder || _notesBox.isFirstResponder) return @[];
+    if (Home.now.shown != 0 || _prefs || _loading || self.presentedViewController || _speedBox.isFirstResponder || _notesBox.isFirstResponder) return @[];
     struct K { NSString *key; UIKeyModifierFlags m; }; static const K keys[] = { { @"o", UIKeyModifierCommand }, { @"w", UIKeyModifierCommand }, { @" ", 0 }, { @".", 0 }, { UIKeyInputRightArrow, 0 }, { UIKeyInputLeftArrow, 0 }, { UIKeyInputDownArrow, 0 }, { UIKeyInputUpArrow, 0 }, { @"r", 0 }, { UIKeyInputDownArrow, UIKeyModifierShift }, { UIKeyInputUpArrow, UIKeyModifierShift },
         { UIKeyInputUpArrow, UIKeyModifierAlternate }, { UIKeyInputDownArrow, UIKeyModifierAlternate }, { @"m", 0 }, { @"k", UIKeyModifierCommand }, { @"f", UIKeyModifierCommand }, { @"t", UIKeyModifierCommand }, { @"g", UIKeyModifierCommand }, { @"p", UIKeyModifierCommand } };
     NSMutableArray *a = [NSMutableArray new]; for (const K &k : keys) { UIKeyCommand *c = [UIKeyCommand keyCommandWithInput:k.key modifierFlags:k.m action:@selector(key:)]; if (@available(iOS 15.0, *)) c.wantsPriorityOverSystemBehavior = YES; [a addObject:c]; } return a;

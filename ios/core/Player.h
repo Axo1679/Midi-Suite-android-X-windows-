@@ -23,6 +23,8 @@ public:
     /// The song's time as it is heard now.
     int64_t time();
     bool ended() { return !paused_ && time() >= endUs(); }
+    /// Enough sound is made to begin with.
+    bool ready() const { return bufferedSecs() >= std::min(2.0, ringSecs() * 0.8); }
     double bufferedSecs() const; double ringSecs() const { return (double)ring.size() * N / rate; }
     double degradedShare() const { return degraded; } int voices() const { return synth.voices(); } double load() const { return synth.load(); }
     /// Blocks that were not ready in time.

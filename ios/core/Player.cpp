@@ -2,7 +2,7 @@
 
 Player::Player(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, double ahead) : song(s), synth(set, f), rate(set.rate),
     ring((size_t)std::max(4.0, std::min(ahead, 60.0) * set.rate / N)), nextUs(startUs()), shown(startUs()) {
-    maker = std::thread([this] { if (Crew::begin) Crew::begin(); make(); });
+    maker = std::thread([this] { if (Crew::begin) Crew::begin(true); make(); });
 }
 Player::~Player() {
     if (!paused_) { stopOutput(); paused_ = true; }

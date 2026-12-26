@@ -36,8 +36,8 @@ double seconds() {
     return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
-std::function<void()> Crew::begin;
-Crew::Crew(int n) : size(std::max(1, n)) { for (int i = 1; i < size; i++) threads.emplace_back([this] { if (begin) begin(); work(); }); }
+std::function<void(bool)> Crew::begin;
+Crew::Crew(int n, bool calm) : size(std::max(1, n)) { for (int i = 1; i < size; i++) threads.emplace_back([this, calm] { if (begin) begin(calm); work(); }); }
 Crew::~Crew() { { std::lock_guard<std::mutex> l(m); quit = true; } go.notify_all(); for (auto &t : threads) t.join(); }
 void Crew::work() {
     uint64_t seen = 0;

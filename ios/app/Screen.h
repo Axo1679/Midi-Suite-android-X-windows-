@@ -13,6 +13,10 @@
 /// Drawn again and again, or once.
 - (void)running:(BOOL)on;
 - (void)redraw;
+/// Draws the song's fullest moments unseen, so nothing has to be made ready while it plays.
+- (void)warm;
+/// Around the graphs, in points; empty without them.
+- (CGRect)graphs;
 - (void)away:(BOOL)away;
 - (int)screenRate;
 - (const std::vector<Graphs::Text> &)texts;
@@ -29,11 +33,21 @@
 - (int)screenRate;
 - (void)addFonts;
 - (void)command:(int)c;
+- (void)leaveFull;
+/// Plays a chord with the synthesizer as it is set.
+- (void)test;
+- (void)pauseNow;
+/// Bytes of the open song in the page file; -1 without a song.
+- (int64_t)paged;
 @end
 
 @interface PrefsPage : UIView
-- (instancetype)initWith:(Screen *)s;
+/// omni: OmniMIDI's two pages (7 its lists, 8 its settings) instead of the Player's.
+- (instancetype)initWith:(Screen *)s omni:(BOOL)omni;
 - (void)tab:(int)n;
+@property(nonatomic, readonly) int now;
+/// Takes on the look that is set now.
+- (void)look;
 /// Whether the page is better with the picture beside it.
 - (BOOL)beside;
 @property(nonatomic) BOOL restart, theme;

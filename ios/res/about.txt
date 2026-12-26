@@ -1,10 +1,11 @@
-MIDI Suite 1.0 for iPad and iPhone
+MIDI Suite 1.1 for iPad and iPhone
 
-The Player of MIDI Suite, a port of:
+Three programs in one:
 
-PFAviz++ 0.14.0. Its note, keyboard and measure line drawing, colours and note speeds are ported from its source.
-MIDITrail++ (the 3D view), a renderer plugin for Zenith. Its camera, notes, keyboard and glow, and the glow's picture, are ported from its source, which came without a licence file.
-The settings on the Synthesizer page follow OmniMIDI's configurator. None of OmniMIDI's code or libraries are in this app: its synthesizer was written for it. This is not an official OmniMIDI release.
+PFAviz++ 0.14.0 (the Player). Its note, keyboard and measure line drawing, colours and note speeds are ported from its source.
+MIDITrail++ (the Player's 3D view), a renderer plugin for Zenith. Its camera, notes, keyboard and glow, and the glow's picture, are ported from its source, which came without a licence file.
+Soundfont Combiner. Its engine is ported line by line; the files it makes are the same.
+OmniMIDI (the soundfont lists and settings). None of OmniMIDI's code or libraries are in this app: the screens follow its configurator, and the synthesizer behind them was written for this app. This is not an official OmniMIDI release.
 
 BASS and BASSMIDI are not used.
 

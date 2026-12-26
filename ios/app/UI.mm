@@ -10,6 +10,8 @@ void setLook(bool light) {
     if (light) { L.bg = rgb(0xF0F0F0); L.text = rgb(0); L.dim = rgb(0x5A5A5A); L.btn = rgb(0xE1E1E1); L.btnDown = rgb(0xCCE4F7); L.btnLine = rgb(0xADADAD); L.field = rgb(0xFFFFFF); L.fieldLine = rgb(0x7A7A7A); L.accent = rgb(0x0078D7); L.line = rgb(0xD0D0D0); }
     else { L.bg = rgb(0x202020); L.text = rgb(0xFFFFFF); L.dim = rgb(0xB0B0B0); L.btn = rgb(0x333333); L.btnDown = rgb(0x505050); L.btnLine = rgb(0x6B6B6B); L.field = rgb(0x2B2B2B); L.fieldLine = rgb(0x6B6B6B); L.accent = rgb(0x4CC2FF); L.line = rgb(0x4A4A4A); }
 }
+void setOmniLook(void) { setLook(true); L.accent = rgb(0x0067C0); }
+void setCombinerLook(void) { setLook(false); L.bg = rgb(0); L.dim = rgb(0xA6A6A6); L.btnDown = rgb(0x666666); L.btnLine = rgb(0x333333); L.field = rgb(0); L.fieldLine = rgb(0x999999); L.accent = rgb(0x0078D7); L.line = rgb(0x3A3A3A); }
 static CGFloat high(UIView *v, CGFloat w) { return ceil([v sizeThatFits:CGSizeMake(MAX(1, w), CGFLOAT_MAX)].height); }
 
 @implementation Column { NSMutableArray<UIView *> *_all; NSMutableArray<NSNumber *> *_gaps; }
@@ -84,12 +86,13 @@ static CGFloat high(UIView *v, CGFloat w) { return ceil([v sizeThatFits:CGSizeMa
 - (BOOL)accessibilityActivate { if (!self.enabled) return NO; [self hit]; return YES; }
 - (void)setTitle:(NSString *)t { _title = [t copy]; _label.text = t; self.accessibilityLabel = t; [self setNeedsLayout]; }
 - (void)paint {
-    self.backgroundColor = self.highlighted || _lit ? L.btnDown : _plain ? UIColor.clearColor : L.btn; self.layer.borderColor = _plain ? UIColor.clearColor.CGColor : L.btnLine.CGColor; _label.textColor = self.enabled ? L.text : L.line;
+    self.backgroundColor = self.highlighted || _lit ? L.btnDown : _strong && self.enabled ? L.accent : _plain ? UIColor.clearColor : L.btn; self.layer.borderColor = _plain ? UIColor.clearColor.CGColor : L.btnLine.CGColor; _label.textColor = self.enabled ? L.text : L.line;
     if (self.enabled) self.accessibilityTraits &= ~UIAccessibilityTraitNotEnabled; else self.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
 }
 - (void)setHighlighted:(BOOL)h { [super setHighlighted:h]; [self paint]; }
 - (void)setEnabled:(BOOL)e { [super setEnabled:e]; [self paint]; }
 - (void)setLit:(BOOL)l { _lit = l; [self paint]; }
+- (void)setStrong:(BOOL)s { _strong = s; [self paint]; }
 - (void)setPlain:(BOOL)p { _plain = p; [self paint]; }
 - (CGSize)sizeThatFits:(CGSize)s { const CGSize t = [_label sizeThatFits:s]; return CGSizeMake(ceil(t.width) + 24 + (_arrow ? 14 : 0), 38); }
 - (void)layoutSubviews { [super layoutSubviews]; _label.frame = CGRectInset(self.bounds, 8, 2); if (_arrow) { CGRect f = _label.frame; f.size.width -= 12; _label.frame = f; } }
@@ -160,6 +163,31 @@ static CGFloat high(UIView *v, CGFloat w) { return ceil([v sizeThatFits:CGSizeMa
     t.text = ns(decimal(_v, 4)); if (_to) _to(_v);
 }
 - (CGSize)sizeThatFits:(CGSize)s { return CGSizeMake(76, 34); }
+@end
+
+@implementation Edit { void (^_to)(NSString *); }
+- (instancetype)initWith:(NSString *)s hint:(NSString *)hint act:(void (^)(NSString *))a {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _to = [a copy]; self.delegate = self; self.text = s; self.textColor = L.text; self.backgroundColor = L.field; self.layer.borderColor = L.fieldLine.CGColor; self.layer.borderWidth = 1; self.font = [UIFont systemFontOfSize:15]; self.attributedPlaceholder = [[NSAttributedString alloc] initWithString:hint attributes:@{ NSForegroundColorAttributeName: L.dim }];
+        self.returnKeyType = UIReturnKeyDone; self.autocorrectionType = UITextAutocorrectionTypeNo; self.autocapitalizationType = UITextAutocapitalizationTypeNone; self.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 1)]; self.leftViewMode = UITextFieldViewModeAlways; self.clearButtonMode = UITextFieldViewModeWhileEditing; [self addTarget:self action:@selector(typed) forControlEvents:UIControlEventEditingChanged];
+    }
+    return self;
+}
+- (void)typed { if (_to) _to(self.text ?: @""); }
+- (BOOL)textFieldShouldReturn:(UITextField *)t { [t resignFirstResponder]; return NO; }
+- (CGSize)sizeThatFits:(CGSize)s { return CGSizeMake(s.width, 36); }
+@end
+
+@implementation Pane { UIView *_v; CGFloat _h; }
+- (instancetype)initWith:(UIView *)v height:(CGFloat)h { if ((self = [super initWithFrame:CGRectZero])) { _v = v; _h = h; [self addSubview:v]; } return self; }
+- (CGSize)sizeThatFits:(CGSize)s { return CGSizeMake(s.width, _h); }
+- (void)layoutSubviews { [super layoutSubviews]; _v.frame = self.bounds; }
+@end
+
+@implementation Tall { Bar *_bar; }
+- (instancetype)initWith:(int)most value:(int)v name:(NSString *)name changed:(ToInt)c { if ((self = [super initWithFrame:CGRectZero])) { _bar = [[Bar alloc] initWith:most value:v name:name changed:c]; _bar.transform = CGAffineTransformMakeRotation(-M_PI_2); [self addSubview:_bar]; } return self; }
+- (CGSize)sizeThatFits:(CGSize)s { return CGSizeMake(s.width, 170); }
+- (void)layoutSubviews { [super layoutSubviews]; const CGSize s = self.bounds.size; _bar.bounds = CGRectMake(0, 0, s.height, MIN(s.width, 40)); _bar.center = CGPointMake(s.width / 2, s.height / 2); }
 @end
 
 UILabel *text(NSString *s) { UILabel *l = [UILabel new]; l.text = s; l.textColor = L.text; l.font = [UIFont systemFontOfSize:15]; l.numberOfLines = 0; return l; }
