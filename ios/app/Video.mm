@@ -8,6 +8,7 @@
 #import <OpenGLES/EAGL.h>
 #include <OpenGLES/ES2/gl.h>
 #include <unistd.h>
+#include "../core/Arts.h"
 
 static const int RATE = 48000, BLOCK = Synth::MAX_FRAMES / 2;
 /// The app goes to the background: no drawing until it is back. (held by the drawing for each frame, and by the app while it is away)
@@ -16,18 +17,32 @@ void videoAway(BOOL away) { static BOOL held = NO; if (away == held) return; hel
 
 /// The song's sound from a time on, block by block.
 struct VideoSound {
-    std::shared_ptr<Song> song; Synth synth; Events ev; const int64_t from; const int least; const bool collapse; std::vector<int> at{ 0 }, msg{ Synth::RESET_GM }, last; int64_t block = 0; float l[BLOCK], r[BLOCK];
-    VideoSound(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, int64_t from, int least, bool collapse) : song(s), synth(set, f), ev(s), from(from), least(least), collapse(collapse), last(2048, -1) { ev.seek(from); }
+    std::shared_ptr<Song> song; Synth synth; Events ev; Arts arts; const int64_t from; const int least; const bool collapse; std::vector<int> at{ 0 }, msg{ Synth::RESET_GM }, last; int64_t block = 0; float l[BLOCK], r[BLOCK];
+    VideoSound(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, int64_t from, int least, bool collapse, int how) : song(s), synth(set, f), ev(s), arts(s->tracks), from(from), least(least), collapse(collapse), last(2048, -1) { arts.how = how; ev.seek(from); }
     void next() {
         const int64_t us = from + block * BLOCK * 1000000 / RATE, to = from + (block + 1) * BLOCK * 1000000 / RATE; block++;
         for (; ev.more(); ev.next()) {
             const int64_t t = ev.time * (int64_t)song->unit; if (t >= to) break;
             const int m = (int)ev.msg; if ((m & 0xF0) == 0x90 && (m >> 16) > 0) { if ((m >> 16) < least) continue; const int k = (m & 15) << 7 | (m >> 8 & 127); if (collapse && last[(size_t)k] == ev.time) continue; last[(size_t)k] = ev.time; }
+            if (!arts.takes(ev.track, ev.msg, t / 1000)) continue;
             at.push_back((int)std::max(0.0, std::min(BLOCK - 1.0, (t - us) * 1e-6 * RATE))); msg.push_back(m);
         }
         synth.render(at.data(), msg.data(), (int)at.size(), l, r, BLOCK); at.clear(); msg.clear();
     }
 };
+
+std::string compareSynth(std::shared_ptr<Song> song, SynthSettings s, std::shared_ptr<FontList> f, bool collapse) {
+    int64_t from = song->firstNoteUs, most = -1; const int64_t all = std::max<int64_t>(1, song->totalUs), span = 4000000; for (int i = 0; i < 400; i++) { const int64_t t = all * i / 400, n = song->passed(t + span) - song->passed(t); if (n > most) { most = n; from = t; } }
+    std::string say = "At this song's densest part: "; std::vector<float> made[2]; s.rate = RATE;
+    for (int i = 0; i < 2; i++) {
+        s.gpu = i == 1; std::unique_ptr<VideoSound> v(new VideoSound(song, s, f, std::max(song->firstNoteUs, from - 1000000), 0, collapse, S.arts)); if (i && !v->synth.onGpu()) return "The GPU can't make the sound here: " + Gpu::problem();
+        const double block = (double)BLOCK / RATE; double x = 0; for (; x < 1; x += block) v->next();       // (the notes before it, and the samples)
+        const double a = seconds(); for (x = 0; x < 4 && seconds() - a < 5; x += block) { v->next(); made[i].insert(made[i].end(), v->l, v->l + BLOCK); }
+        say += (i ? ", GPU " : "CPU ") + decimal(x / (seconds() - a), 1) + "x"; if (i && !v->synth.onGpu()) return "The GPU stopped making the sound: " + Gpu::problem();
+    }
+    double e = 0, d = 0; for (size_t i = 0; i < std::min(made[0].size(), made[1].size()); i++) { const double p = made[0][i], q = made[1][i]; e += p * p; d += (p - q) * (p - q); }
+    return say + " as fast as it plays (more is better)." + (d <= e * 1e-6 ? " They sound the same." : " They don't sound the same here: better use the CPU.");
+}
 
 /// The words over the picture: the statistics box and the graphs'.
 static void words(CVPixelBufferRef b, const Settings &s, const Song &song, int64_t t, int w, int h, float density, const Graphs *g) {
@@ -69,9 +84,9 @@ static void words(CVPixelBufferRef b, const Settings &s, const Song &song, int64
 
     EAGLContext *gl = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2]; if (!gl || ![EAGLContext setCurrentContext:gl]) return @"The graphics chip can't be used now.";
     NSData *a = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"aura" ofType:@"raw"]]; std::vector<u8> aura(4096); if (a.length >= 4096) memcpy(aura.data(), a.bytes, 4096);
-    std::unique_ptr<Painter> paint; { std::lock_guard<std::mutex> g(GRAPHICS); paint.reset(new Painter(aura.data(), [](const std::string &x, float px) { return (float)[ns(x) sizeWithAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:px] }].width; })); loadPhoto(*paint); }
+    std::unique_ptr<Painter> paint; { std::lock_guard<std::mutex> g(GRAPHICS); paint.reset(new Painter(aura.data(), [](const std::string &x, float px) { return (float)[ns(x) sizeWithAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:px] }].width; })); loadPhoto(*paint); paint->soft = s.vidCpu; }
     Scene scene(_song); Trail trail(_song, &scene); const int64_t first = _song->firstNoteUs - 3000000; const int ssaa = s.vidSsaa ? s.vidSsaa : s.trail.on ? s.ssTrail : s.ssPfa;
-    SynthSettings ss = s.forSynth(); ss.rate = RATE; ss.threads = MAX(ss.threads, 2); std::unique_ptr<VideoSound> snd(new VideoSound(_song, ss, _fonts, first, s.velFloor ? s.minVel : 0, s.collapse));
+    SynthSettings ss = s.forSynth(); ss.rate = RATE; ss.threads = MAX(ss.threads, 2); std::unique_ptr<VideoSound> snd(new VideoSound(_song, ss, _fonts, first, s.velFloor ? s.minVel : 0, s.collapse, s.arts));
     AudioStreamBasicDescription d = {}; d.mSampleRate = RATE; d.mFormatID = kAudioFormatLinearPCM; d.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked; d.mBytesPerPacket = d.mBytesPerFrame = 4; d.mFramesPerPacket = 1; d.mChannelsPerFrame = 2; d.mBitsPerChannel = 16; CMAudioFormatDescriptionRef fmt = nullptr; CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &d, 0, nullptr, 0, nullptr, nullptr, &fmt);
     int64_t frame = 0, sound = 0; bool vdone = false, adone = false; NSString *why = nil; std::vector<int16_t> pcm(BLOCK * 2 * 8);
     while (!(vdone && adone) && !why) @autoreleasepool {

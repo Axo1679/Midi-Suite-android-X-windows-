@@ -64,7 +64,8 @@ struct Channel {
 
 struct Voice {
     enum { DELAY, ATTACK, HOLD, DECAY, SUSTAIN, RELEASE, DONE };
-    const SoundBank::Region *region = nullptr; Channel *ch = nullptr; int key, note, vel, exclusive; int64_t serial; bool held, sustained, killed; int64_t offAt = NEVER; int delay = 0; float level; int modGen;
+    const SoundBank::Region *region = nullptr; Channel *ch = nullptr; int key, note, vel, exclusive; Voice *before, *after_; int64_t serial;      // (before, after_: of the same channel and key)
+    bool held, sustained, killed; int64_t offAt = NEVER; int delay = 0; float level; int modGen;
     Audio16 audio; int64_t frames, pos, loopStart, loopEnd, end; bool looping, loopUntilRelease; float g[GENS], basePitch, bendMod, gl, gr, rev, cho; bool first;
     int vs, ms; float vt, mt, vAtt, mVal, vRel, mRel, killGain, modPhase, vibPhase, time, z1, z2;
     float modDelay, modRate, vibDelay, vibRate, fixedGain, tDelay, tAttack, tHold, tDecay, tRelease, sDelay, sAttack, sHold, sDecay, sRelease; double res, drop;     // (from the generators, by modulate)
@@ -132,6 +133,8 @@ struct Voice {
         vRel = vAtt; vs = RELEASE; vt = 0; mRel = mVal; ms = RELEASE; mt = 0; if (loopUntilRelease) looping = false;
     }
     void kill(bool now) { killed = true; if (now) killGain = 0; }
+    /// Gone in one block, but down to nothing over it: cut off at once, it would pop.
+    void hurry() { killed = true; killGain = first ? 0 : std::min(killGain, 1e-6f); }
     bool releasing() const { return vs >= RELEASE; }
 
     /// The volume envelope's gain after dt more seconds.
@@ -206,16 +209,35 @@ struct Voice {
         k.dl = (ngl - gl) * inv; k.l = gl - k.dl * skip; k.dr = (ngr - gr) * inv; k.r = gr - k.dr * skip; k.dv = (nrev - rev) * inv; k.v = rev - k.dv * skip; k.dc = (ncho - cho) * inv; k.c = cho - k.dc * skip;
         gl = ngl; gr = ngr; rev = nrev; cho = ncho; return true;
     }
+    /// Its place on the graphics chip, or -1: the processor makes its sound. at: its number there in this block.
+    int slot = -1, at = -1, row, to; uint32_t base; bool fresh; int64_t batch;
+    void place(Gpu::Part &gpu) { slot = gpu.take(region->sample, audio, frames); base = gpu.base; fresh = true; batch = 0; }
+    /// Block b's line in the chip's table, from what the kernel would be given. Where the voice then is, is worked out here: nothing has to come back but the sound.
+    void line(Gpu::Part &gpu, int b, const KVoice &k) {
+        if (batch != gpu.batch) { batch = gpu.batch; row = gpu.row(); }
+        uint32_t *t = &gpu.table[(size_t)(row * gpu.blocks + b) * VOICE_WORDS]; const uint32_t w[] = { 1u | (k.looping ? 2u : 0u) | (k.filter ? 4u : 0u) | (fresh ? 8u : 0u) | (uint32_t)k.from << 8, (uint32_t)slot, base, (uint32_t)frames,
+            (uint32_t)(k.pos >> 32), (uint32_t)k.pos, (uint32_t)(k.inc >> 32), (uint32_t)k.inc, (uint32_t)(k.end >> 32), (uint32_t)(k.loopStart >> 32), (uint32_t)(k.loopEnd >> 32) };
+        const float f[] = { k.b0, k.b1, k.a1, k.a2, k.l, k.dl, k.r, k.dr, k.v, k.dv, k.c, k.dc }; memcpy(t, w, sizeof w); memcpy(t + 11, f, sizeof f); fresh = false; at = -1;
+        int n = k.from; int64_t p = k.pos;
+        while (n < BLOCK) {
+            const int64_t stop = k.looping ? k.loopEnd : k.end;
+            if (p >= stop) { if (!k.looping) break; p = k.loopStart + (p - k.loopStart) % (k.loopEnd - k.loopStart); }
+            const int m = (int)std::min<int64_t>(BLOCK - n, (stop - p + k.inc - 1) / k.inc); p += k.inc * m; n += m;
+        }
+        pos = p; to = n;
+    }
+    bool goes(int end) const { return end == BLOCK && vs != DONE && !(killed && killGain <= 0) && !(vs == RELEASE && level < 1e-5f); }
     /// After the kernel. False once the voice has ended.
-    bool after(const KVoice &k) { pos = k.pos; z1 = k.z1; z2 = k.z2; return k.to == BLOCK && vs != DONE && !(killed && killGain <= 0) && !(vs == RELEASE && level < 1e-5f); }
+    bool after(const std::vector<KVoice> &list) { if (at < 0) return goes(to); const KVoice &k = list[at]; pos = k.pos; z1 = k.z1; z2 = k.z2; return goes(k.to); }
 };
 }
 
 // ------------------------------------------------------------------ one of the synth's parts: it plays the keys that fall to it
 
 struct SynthPart {
-    Channel ch[16]; std::vector<Voice *> active, pool; std::vector<std::unique_ptr<Voice>> all; int sounding = 0, limit, mode = -1; int64_t serial = 0, clock = 0; const int index, of;
+    Channel ch[16]; std::vector<Voice *> active, pool; std::vector<std::unique_ptr<Voice>> all; Voice *byKey[16 * 128] = {}; int exclusives = 0; int sounding = 0, limit, mode = -1; int64_t serial = 0, clock = 0; const int index, of;
     std::shared_ptr<FontList> fonts; std::vector<std::shared_ptr<FontList>> older;      // (older: voices may still play from them)
+    Gpu::Part *gpu = nullptr;      // (where the graphics chip makes the sound)
     std::vector<KVoice> list; std::vector<std::pair<float, Voice *>> queue;      // (queue: who goes next, the last first)
     float l[Synth::MAX_FRAMES], r[Synth::MAX_FRAMES], rv[Synth::MAX_FRAMES], cv[Synth::MAX_FRAMES];
 
@@ -223,22 +245,29 @@ struct SynthPart {
     void change(const std::shared_ptr<FontList> &f) { if (fonts) older.push_back(fonts); fonts = f; for (Channel &c : ch) c.stale = true; }
     void render(const int *at, const int *msg, int n, int frames, const SynthSettings &set) {
         for (float *b : { l, r, rv, cv }) memset(b, 0, frames * sizeof(float));
-        int e = 0;
+        int e = 0; if (gpu) gpu->begin(frames / BLOCK);
         for (int o = 0; o < frames; o += BLOCK) {
             while (e < n && at[e] < o + BLOCK) { event(msg[e], std::max(0, at[e] - o), set); e++; }
             list.resize(active.size()); size_t n2 = 0; queue.clear();
             for (size_t i = 0; i < active.size(); ) {
                 Voice &v = *active[i];
                 if (clock >= v.offAt && !v.releasing()) let(v);
-                if (v.prepare(list[i], set)) { i++; n2++; } else gone(i);
+                if (v.slot >= 0 && gpu->g.off()) { gpu->gone(v.slot, v.region->sample); v.slot = -1; }      // (the processor goes on with it)
+                if (!v.prepare(list[n2], set)) { gone(i); continue; }
+                if (v.slot >= 0) v.line(*gpu, o / BLOCK, list[n2]); else v.at = (int)n2++;
+                i++;
             }
             kvoices(list.data(), (int)n2, l + o, r + o, rv + o, cv + o, set.points > 1 ? T.sinc(set.points) : nullptr, set.points);
-            for (size_t i = n2; i-- > 0; ) if (!active[i]->after(list[i])) gone(i);
+            for (size_t i = active.size(); i-- > 0; ) if (!active[i]->after(list)) gone(i);
             clock += BLOCK;
         }
         if (active.empty()) older.clear();
     }
-    void gone(size_t i) { Voice &v = *active[i]; if (!v.killed) sounding--; v.audio.own.reset(); pool.push_back(&v); active[i] = active.back(); active.pop_back(); }
+    // (which voices a channel's key has, so that a note's end need not look through them all)
+    Voice *&first(const Voice &v) { return byKey[v.ch->index << 7 | v.note]; }
+    void enter(Voice &v) { Voice *&f = first(v); v.before = nullptr; v.after_ = f; if (f) f->before = &v; f = &v; if (v.exclusive) exclusives++; }
+    void leave(Voice &v) { if (v.before) v.before->after_ = v.after_; else first(v) = v.after_; if (v.after_) v.after_->before = v.before; if (v.exclusive) exclusives--; }
+    void gone(size_t i) { Voice &v = *active[i]; leave(v); if (!v.killed) sounding--; if (v.slot >= 0) { gpu->gone(v.slot, v.region->sample); v.slot = -1; } v.audio.own.reset(); pool.push_back(&v); active[i] = active.back(); active.pop_back(); }
     void let(Voice &v) { if (v.ch->cc[64] >= 64) { v.held = false; v.sustained = true; v.offAt = NEVER; } else v.release(); }
     void event(int m, int delay, const SynthSettings &set) {
         if (m == Synth::RESET_GM || m == Synth::RESET_GS || m == Synth::RESET_XG) { if (set.keepMode && mode == m) return; mode = m; for (Channel &c : ch) c.reset(true); silence(false); return; }
@@ -268,16 +297,17 @@ struct SynthPart {
         for (const auto &q : regs) {
             if (key < q.loKey || key > q.hiKey || vel < q.loVel || vel > q.hiVel) continue;
             const int x = q.gen[EXCLUSIVE];
-            if (x != 0) for (Voice *v : active) if (v->ch == &c && v->exclusive == x && v->serial != id && !v->killed) cut(*v, false);
+            if (x != 0 && exclusives) for (Voice *v : active) if (v->ch == &c && v->exclusive == x && v->serial != id && !v->killed) cut(*v, false);
             if (!mine) continue;
             if (sounding >= limit) steal(set);
             if (pool.empty()) { all.emplace_back(new Voice); pool.push_back(all.back().get()); }
             Voice &v = *pool.back(); if (!v.start(*c.hit.bank, q, c, key, vel, set)) continue;
-            pool.pop_back(); v.serial = id; v.delay = delay; if (set.overrideLength) v.offAt = clock + (int64_t)(set.length * set.rate);
-            active.push_back(&v); sounding++;
+            pool.pop_back(); v.serial = id; v.delay = delay; if (gpu) v.place(*gpu); if (set.overrideLength) v.offAt = clock + (int64_t)(set.length * set.rate);
+            active.push_back(&v); enter(v); sounding++;
         }
     }
     void cut(Voice &v, bool now) { if (!v.killed) { v.kill(now); sounding--; } }
+    void hurry(Voice &v) { if (!v.killed) { v.hurry(); sounding--; } }
     /// Makes room: the quietest voice that is let go, or else the quietest of all; never the newest note's. (looked for some at a
     /// time: in a dense song nearly every note needs one)
     void steal(const SynthSettings &set) {
@@ -286,7 +316,7 @@ struct SynthPart {
             if (queue.empty()) {
                 for (Voice *v : active) {
                     if (v->killed || v->serial == serial) continue;
-                    if (v->releasing() && v->level < 0.0005f) { cut(*v, true); continue; }      // (too quiet to miss)
+                    if (v->releasing() && v->level < 0.0005f) { hurry(*v); continue; }      // (too quiet to miss)
                     queue.push_back({ v->level + (v->releasing() ? 0 : 0.05f) + (serial - v->serial < 8 ? 0.5f : 0), v });
                 }
                 if (queue.empty()) return;
@@ -294,15 +324,16 @@ struct SynthPart {
                 const size_t some = std::min(queue.size(), (size_t)std::max(1, std::min(64, limit / 16))); std::nth_element(queue.begin(), queue.begin() + some - 1, queue.end(), low); queue.resize(some); std::sort(queue.begin(), queue.end(), low); std::reverse(queue.begin(), queue.end());
                 if (sounding < limit) return;
             }
-            Voice &v = *queue.back().second; queue.pop_back(); cut(v, set.noFade || (int)active.size() > limit * 2 + 64);
+            Voice &v = *queue.back().second; queue.pop_back(); if (set.noFade) cut(v, true); else if ((int)active.size() > limit + limit / 2 + 64) hurry(v); else cut(v, false);
         }
     }
     void setLimit(int n, const SynthSettings &set) { limit = std::max(1, n); if (sounding > limit) { queue.clear(); steal(set); } }
     void off(Channel &c, int key, const SynthSettings &set) {
         if (set.overrideLength) return;
+        Voice *const f = byKey[c.index << 7 | key]; if (!f) return;
         int64_t oldest = NEVER;
-        if (set.oldestOff) for (Voice *v : active) if (v->ch == &c && v->held && v->note == key && v->offAt == NEVER) oldest = std::min(oldest, v->serial);
-        for (Voice *v : active) { if (v->ch != &c || !v->held || v->note != key || v->offAt != NEVER || (set.oldestOff && v->serial != oldest)) continue; if (set.delayOff) v->offAt = clock + (int64_t)(set.offDelay * set.rate); else let(*v); }
+        if (set.oldestOff) for (Voice *v = f; v; v = v->after_) if (v->held && v->offAt == NEVER) oldest = std::min(oldest, v->serial);
+        for (Voice *v = f; v; v = v->after_) { if (!v->held || v->offAt != NEVER || (set.oldestOff && v->serial != oldest)) continue; if (set.delayOff) v->offAt = clock + (int64_t)(set.offDelay * set.rate); else let(*v); }
     }
     void silence(bool now) { for (Voice *v : active) cut(*v, now); }
     void unsustain(Channel &c) { for (Voice *v : active) if (v->ch == &c && v->sustained) v->release(); }
@@ -335,13 +366,14 @@ struct SynthPart {
 // ------------------------------------------------------------------ the shared reverb (Schroeder-Moorer) and chorus, and the limiter
 
 class Effects {
-    std::vector<float> combs[16], alls[8], line; int ci[16] = {}, ai[8] = {}, w = 0; float store[16] = {}, env = 1; double phase = 0; const int rate; bool tail = false;
+    enum { AHEAD = 4 };
+    std::vector<float> combs[16], alls[8], line; int ci[16] = {}, ai[8] = {}, w = 0; float store[16] = {}, env = 1, need[AHEAD + 1], heldL[AHEAD * 64] = {}, heldR[AHEAD * 64] = {}; double phase = 0; const int rate; bool tail = false;
     float tap(double p, int len) const { if (p < 0) p += len; const int i = (int)p; const float f = (float)(p - i), a = line[i], b = line[i + 1 == len ? 0 : i + 1]; return a + (b - a) * f; }
 public:
     explicit Effects(int rate) : rate(rate) {
         const int COMB[] = { 1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617 }, ALL[] = { 556, 441, 341, 225 };
         for (int s = 0; s < 2; s++) { for (int i = 0; i < 8; i++) combs[s * 8 + i].assign(std::max(1, (int)((COMB[i] + s * 23LL) * rate / 44100)), 0); for (int i = 0; i < 4; i++) alls[s * 4 + i].assign(std::max(1, (int)((ALL[i] + s * 23LL) * rate / 44100)), 0); }
-        line.assign(std::max(64, rate / 20), 0);
+        line.assign(std::max(64, rate / 20), 0); for (float &x : need) x = 1;
     }
     void reverb(const float *in, float *l, float *r, int n, float gain) {
         float peak = 0; for (int i = 0; i < n; i++) peak = std::max(peak, std::fabs(in[i]));
@@ -370,14 +402,19 @@ public:
             const double s = std::fabs(2 * phase - 1); l[i] += tap(w - base - depth * s, len) * gain; r[i] += tap(w - base - depth * (1 - s), len) * gain; if (++w == len) w = 0;
         }
     }
-    /// Turns the whole down at once where it would pass full scale, and back up over about a third of a second.
+    /// Turns the whole down where it would pass full scale, and back up over about a third of a second. It hears the sound 256 frames before anyone else does, and goes down smoothly in that time: at once, it would pop.
     void limit(float *l, float *r, int n) {
-        const int S = 64; const float up = S / (0.35f * rate);
-        for (int o = 0; o < n; o += S) {
-            const int e = std::min(n, o + S); float p = 0; for (int i = o; i < e; i++) p = std::max(p, std::max(std::fabs(l[i]), std::fabs(r[i])));
-            const float want = p > 0.98f ? 0.98f / p : 1, from = env, to = want < from ? want : std::min(want, from + (1 - from) * up + 1e-5f), d = want < from ? 0 : (to - from) / S; float g = want < from ? to : from;
-            for (int i = o; i < e; i++) { g += d; l[i] *= g; r[i] *= g; }
-            env = to;
+        const int S = 64, H = AHEAD * S; const float up = S / (0.35f * rate);
+        for (int o = 0; o + S <= n; o += S) {
+            float p = 0; for (int i = o; i < o + S; i++) p = std::max(p, std::max(std::fabs(l[i]), std::fabs(r[i])));
+            for (int k = 0; k < AHEAD; k++) need[k] = need[k + 1];
+            need[AHEAD] = p > 0.98f ? 0.98f / p : 1;
+            // (need[0]: what the frames that go out now may be at most, the others: the ones after them)
+            float to = std::min(1.f, env + (1 - env) * up + 1e-5f); for (int k = 0; k <= AHEAD; k++) if (need[k] < env) to = std::min(to, k < 2 ? need[k] : env + (need[k] - env) / k); else to = std::min(to, need[k]);
+            const float d = (to - env) / S; float g = env, L[S], R[S];
+            for (int i = 0; i < S; i++) { g += d; L[i] = heldL[i] * g; R[i] = heldR[i] * g; }
+            memmove(heldL, heldL + S, (H - S) * sizeof(float)); memmove(heldR, heldR + S, (H - S) * sizeof(float)); memcpy(heldL + H - S, l + o, S * sizeof(float)); memcpy(heldR + H - S, r + o, S * sizeof(float));
+            memcpy(l + o, L, sizeof L); memcpy(r + o, R, sizeof R); env = to;
         }
     }
 };
@@ -390,6 +427,7 @@ Synth::Synth(const SynthSettings &s, std::shared_ptr<FontList> f) : rate(s.rate)
     for (int i = 0; i < n; i++) { parts.emplace_back(new SynthPart(i, n, std::max(1, limitNow / n))); parts[i]->fonts = f; }
     if (n > 1) crew.reset(new Crew(n, true));
     fx.reset(new Effects(rate));
+    if (s.gpu && (gpu = Gpu::open(n))) for (int i = 0; i < n; i++) parts[i]->gpu = gpu->parts[i].get();
 }
 Synth::~Synth() {}
 void Synth::settings(const SynthSettings &s) { std::lock_guard<std::mutex> l(m); next = s; next.ready(); changed = true; }
@@ -397,7 +435,7 @@ void Synth::fonts(std::shared_ptr<FontList> f) { std::lock_guard<std::mutex> l(m
 void Synth::take() {
     if (!changed) return;
     std::lock_guard<std::mutex> l(m); changed = false; const int r = set.rate; set = next; set.rate = r;
-    if (newFonts) { for (auto &p : parts) p->change(newFonts); newFonts.reset(); }
+    if (newFonts) { for (auto &p : parts) p->change(newFonts); newFonts.reset(); if (gpu) gpu->forget(); }
 }
 void Synth::silence() { for (auto &p : parts) p->silence(false); }
 void Synth::degrade(double share) {
@@ -445,6 +483,7 @@ void Synth::render(const int *times, const int *msgs, int n, float *l, float *r,
     int v = parts[0]->sounding; SynthPart &f = *parts[0];
     for (size_t k = 1; k < parts.size(); k++) { SynthPart &p = *parts[k]; v += p.sounding; for (int i = 0; i < frames; i++) { f.l[i] += p.l[i]; f.r[i] += p.r[i]; f.rv[i] += p.rv[i]; f.cv[i] += p.cv[i]; } }
     sounding = v;
+    if (gpu) gpu->run(frames, set.points, set.points > 1 ? T.sinc(set.points) : nullptr, f.l, f.r, f.rv, f.cv);
     if (set.effects) { fx->chorus(f.cv, f.l, f.r, frames, (float)set.chorus); fx->reverb(f.rv, f.l, f.r, frames, (float)set.reverb); }
     const float g = (float)(set.volume * 1.5 / 32768); for (int i = 0; i < frames; i++) { l[i] = f.l[i] * g; r[i] = f.r[i] * g; }
     if (set.limiter) fx->limit(l, r, frames);

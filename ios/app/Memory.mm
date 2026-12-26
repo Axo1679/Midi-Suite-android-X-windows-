@@ -29,7 +29,7 @@ static int64_t freeMemory(void) {
     if (_cells.count < 5) return;
     const int64_t all = (int64_t)NSProcessInfo.processInfo.physicalMemory, left = MIN(all, freeMemory()), own = ownMemory(); const int p = (int)lround((all - left) * 100.0 / all);
     UIColor *c = p >= 90 ? rgb(0xEC1C24) : p >= 70 ? rgb(0xFF8040) : look().text; _cells[0].text = [NSString stringWithFormat:@"%d%%  (%@)", p, size(all - left)]; _cells[1].text = size(left); _cells[2].text = size(all); for (NSUInteger i = 0; i < 3; i++) _cells[i].textColor = c;
-    _cells[3].text = size(own); if (@available(iOS 13.0, *)) _cells[4].text = size((int64_t)os_proc_available_memory()); else _cells[4].text = @"not known";
+    _cells[3].text = size(own); int64_t more = 0; if (@available(iOS 13.0, *)) more = (int64_t)os_proc_available_memory(); _cells[4].text = more > 0 ? size(more) : @"not known";
 }
 - (void)setHidden:(BOOL)h {
     [super setHidden:h]; [_timer invalidate]; _timer = nil; if (h) return;

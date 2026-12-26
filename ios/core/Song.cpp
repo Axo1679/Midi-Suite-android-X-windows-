@@ -8,43 +8,94 @@ int64_t Song::memory = 1LL << 30; std::atomic<int> Song::paging{AUTO};
 
 // ------------------------------------------------------------------ the notes
 
-Notes::Piece::~Piece() { if (mapped) munmap(p, PIECE * sizeof(Note)); else free(p); }
-Notes::Notes(int64_t n, const std::string &tmp, int64_t memory) : count(n) {
-    static_assert(sizeof(Note) == 12, "twelve bytes a note");
-    if (n * (int64_t)sizeof(Note) <= memory) {
-        std::shared_ptr<Piece> p(new Piece{ (Note *)malloc(std::max<size_t>(1, (size_t)n * sizeof(Note))), false }); if (!p->p) throw std::bad_alloc();
-        pieces.push_back(p); return;
+Notes::Notes(const Song &s, const std::string &tmp, int64_t memory) : s(s), tmp(tmp), memory(memory), at((size_t)s.blockAt[128]), now(128, nullptr), have(128, 0) { static_assert(sizeof(Note) == 12, "twelve bytes a note"); }
+Notes::~Notes() { chunk.clear(); if (fd >= 0) ::close(fd); }
+/// Space for so many words, all in one chunk; one that is full goes into the file, once there is one.
+uint32_t *Notes::room(int words, uint32_t &where) {
+    if (used + words > CHUNK) {
+        if (file) close();
+        if (!file && held + CHUNK * 4 > memory) {
+            static std::atomic<int> number{0}; const std::string f = tmp + "/notes" + std::to_string(getpid()) + "-" + std::to_string(++number);
+            fd = ::open(f.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600); if (fd < 0) throw Fail("The storage could not be written to."); unlink(f.c_str()); file = true;      // (gone once it is closed)
+        }
+        if (chunk.size() >= (1ULL << 32) / CHUNK - 1) throw Fail("This song is larger than can be opened.");
+        void *p = malloc(CHUNK * 4); if (!p) throw std::bad_alloc(); chunk.push_back(std::shared_ptr<void>(p, free)); used = 0; if (!file) held += CHUNK * 4;
     }
-    static std::atomic<int> number{0};
-    const int64_t many = (n + PIECE - 1) / PIECE, bytes = many * PIECE * (int64_t)sizeof(Note); const std::string f = tmp + "/notes" + std::to_string(getpid()) + "-" + std::to_string(++number);
-    struct statvfs s; const int64_t room = statvfs(tmp.c_str(), &s) == 0 ? (int64_t)s.f_bavail * (int64_t)s.f_frsize : INT64_MAX;
-    const std::string why = "This song has " + ::count(n) + " notes. Its page file needs " + sizeText(bytes) + " of free storage for as long as it is open";
-    if (room < bytes + (200LL << 20)) throw Fail(why + ", but only " + sizeText(room) + " is free.");
-    fd = ::open(f.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600); if (fd < 0) throw Fail("The storage could not be written to.");
-    unlink(f.c_str());          // (gone once it is closed)
-#ifdef __APPLE__
-    fstore_t want = {}; want.fst_flags = F_ALLOCATEALL; want.fst_posmode = F_PEOFPOSMODE; want.fst_length = bytes;
-    const bool ok = fcntl(fd, F_PREALLOCATE, &want) != -1 && ftruncate(fd, bytes) == 0;
-#else
-    const bool ok = posix_fallocate(fd, 0, bytes) == 0;
-#endif
-    if (!ok) { ::close(fd); throw Fail(why + "."); }
-    pieces.resize((size_t)many); used.resize((size_t)many);
+    where = (uint32_t)((chunk.size() - 1) * CHUNK + used); uint32_t *p = (uint32_t *)chunk.back().get() + used; used += words; return p;
 }
-Notes::~Notes() { pieces.clear(); if (fd >= 0) ::close(fd); }
-std::shared_ptr<Notes::Piece> Notes::get(int64_t n) {
-    std::lock_guard<std::mutex> l(m); used[n] = ++tick;
-    if (pieces[n]) return pieces[n];
-    while (open >= 400) {       // (1.2 GB of addresses; who still looks at a piece keeps it)
-        size_t old = pieces.size(); for (size_t i = 0; i < pieces.size(); i++) if (pieces[i] && (old == pieces.size() || used[i] < used[old])) old = i;
-        pieces[old].reset(); open--;
+/// The last chunk's way into the file.
+void Notes::close() {
+    if (!file || chunk.empty() || !chunk.back() || (int64_t)chunk.size() * CHUNK * 4 <= held) return;
+    struct statvfs v; const int64_t left = statvfs(tmp.c_str(), &v) == 0 ? (int64_t)v.f_bavail * (int64_t)v.f_frsize : INT64_MAX;
+    if (left < (200LL << 20)) throw Fail("This song has " + ::count(s.notes) + " notes, and its page file needs more free storage than there is (" + sizeText(left) + " is free).");
+    const char *p = (const char *)chunk.back().get(); for (int64_t n = 0; n < CHUNK * 4; ) { const ssize_t k = pwrite(fd, p + n, (size_t)(CHUNK * 4 - n), paged + n); if (k <= 0) throw Fail("The page file could not be written: the storage may be full."); n += k; }
+    chunk.back().reset(); paged += CHUNK * 4;
+}
+static inline int wide(uint32_t v) { return v ? 32 - __builtin_clz(v) : 0; }
+/// A block: a word with the widths (start 6 bits, whether as steps 1, length 6, colour 5, velocity 3), one with the least colour and velocity, one with the least length (+ 1; 0: never let go), and
+/// then all starts, all lengths, all colours, all velocities. The first start is blockFirst.
+void Notes::pack(int64_t block, const Note *x, int n) {
+    uint32_t step = 0, least = UINT32_MAX, most = 0; int c0 = 65535, c1 = 0, v0 = 127, v1 = 0; const int32_t first = x[0].start;
+    for (int i = 0; i < n; i++) { const uint32_t len = (uint32_t)(x[i].end - x[i].start + 1); if (i) step |= (uint32_t)(x[i].start - x[i - 1].start); least = std::min(least, len); most = std::max(most, len); c0 = std::min<int>(c0, x[i].color); c1 = std::max<int>(c1, x[i].color); v0 = std::min<int>(v0, x[i].velocity); v1 = std::max<int>(v1, x[i].velocity); }
+    const int far = wide((uint32_t)(x[n - 1].start - first)), near = wide(step); const bool steps = near < far; const int ws = steps ? near : far, wl = wide(most - least), wc = wide((uint32_t)(c1 - c0)), wv = wide((uint32_t)(v1 - v0));
+    uint32_t where; uint32_t *o = room(3 + (int)(((int64_t)n * (ws + wl + wc + wv) + 31) / 32), where); at[(size_t)block] = where;
+    *o++ = (uint32_t)(ws | steps << 6 | wl << 7 | wc << 13 | wv << 18); *o++ = (uint32_t)(c0 | v0 << 16); *o++ = least; uint64_t a = 0; int have = 0;
+    const auto put = [&](uint32_t v, int w) { a |= (uint64_t)v << have; have += w; if (have >= 32) { *o++ = (uint32_t)a; a >>= 32; have -= 32; } };
+    if (ws) for (int i = 0; i < n; i++) put((uint32_t)(x[i].start - (steps && i ? x[i - 1].start : first)), ws);
+    if (wl) for (int i = 0; i < n; i++) put((uint32_t)(x[i].end - x[i].start + 1) - least, wl);
+    if (wc) for (int i = 0; i < n; i++) put((uint32_t)(x[i].color - c0), wc);
+    if (wv) for (int i = 0; i < n; i++) put((uint32_t)(x[i].velocity - v0), wv);
+    if (have) *o = (uint32_t)a;
+}
+void Notes::add(int key, const Note *x, int n) {
+    const int size = 1 << s.shift; const int64_t all = s.keyAt[key + 1] - s.keyAt[key];
+    while (n > 0) {
+        const int64_t rel = have[key], block = s.blockAt[key] + (rel >> s.shift), begin = rel >> s.shift << s.shift; const int in = (int)(rel - begin), whole = (int)std::min<int64_t>(size, all - begin), k = std::min(whole - in, n);
+        bool ready = in == 0 && k == whole; if (ready) for (int i = 0; i < k; i++) if (x[i].end < 0) { ready = false; break; }
+        have[key] += k;
+        if (ready) pack(block, x, k);
+        else {
+            if (!in) { std::unique_ptr<Raw> r; if (!spare.empty()) { r = std::move(spare.back()); spare.pop_back(); } else r.reset(new Raw); r->n.clear(); r->missing = 0; now[key] = r.get(); wait[block] = std::move(r); }
+            Raw &r = *now[key]; for (int i = 0; i < k; i++) r.missing += x[i].end < 0; r.n.insert(r.n.end(), x, x + k);
+            if (!r.missing && in + k == whole) { pack(block, r.n.data(), whole); auto f = wait.find(block); if (spare.size() < 256) spare.push_back(std::move(f->second)); wait.erase(f); }
+        }
+        x += k; n -= k;
     }
-    void *p = mmap(nullptr, PIECE * sizeof(Note), PROT_READ | PROT_WRITE, MAP_SHARED, fd, n * PIECE * (int64_t)sizeof(Note)); if (p == MAP_FAILED) throw std::bad_alloc();
-    pieces[n].reset(new Piece{ (Note *)p, true }); open++; return pieces[n];
+}
+Note &Notes::open(int key, int64_t rel) { return wait.find(s.blockAt[key] + (rel >> s.shift))->second->n[(size_t)(rel & ((1 << s.shift) - 1))]; }
+void Notes::ends(int key, int64_t rel, int32_t end) {
+    const int64_t block = s.blockAt[key] + (rel >> s.shift), begin = rel >> s.shift << s.shift; auto f = wait.find(block); Raw &r = *f->second; r.n[(size_t)(rel - begin)].end = end;
+    if (--r.missing || (int64_t)r.n.size() < std::min<int64_t>((int64_t)1 << s.shift, s.keyAt[key + 1] - s.keyAt[key] - begin)) return;
+    pack(block, r.n.data(), (int)r.n.size()); if (spare.size() < 256) spare.push_back(std::move(f->second)); wait.erase(f);
+}
+void Notes::done() { close(); seen.resize(chunk.size()); std::unordered_map<int64_t, std::unique_ptr<Raw>>().swap(wait); std::vector<std::unique_ptr<Raw>>().swap(spare); }
+/// Block's n notes; keep holds on to where they were, kept is its number.
+void Notes::unpack(int64_t block, int n, Note *to, std::shared_ptr<void> &keep, int64_t &kept) {
+    const uint32_t where = at[(size_t)block]; const int64_t c = where / CHUNK;
+    if (c != kept) {
+        if (c * CHUNK * 4 < held) keep = chunk[(size_t)c];
+        else {
+            std::lock_guard<std::mutex> l(m); seen[(size_t)c] = ++tick;
+            if (!chunk[(size_t)c]) {
+                while (maps >= 800) { size_t old = chunk.size(); for (size_t i = (size_t)(held / (CHUNK * 4)); i < chunk.size(); i++) if (chunk[i] && (old == chunk.size() || seen[i] < seen[old])) old = i; chunk[old].reset(); maps--; }      // (800 MB of addresses; who still looks at one keeps it)
+                void *p = mmap(nullptr, CHUNK * 4, PROT_READ, MAP_SHARED, fd, c * CHUNK * 4 - held); if (p == MAP_FAILED) throw std::bad_alloc(); chunk[(size_t)c] = std::shared_ptr<void>(p, [](void *q) { munmap(q, CHUNK * 4); }); maps++;
+            }
+            keep = chunk[(size_t)c];
+        }
+        kept = c;
+    }
+    const uint32_t *o = (const uint32_t *)keep.get() + where % CHUNK, h = *o++, cv = *o++, least = *o++; const int ws = h & 63, wl = h >> 7 & 63, wc = h >> 13 & 31, wv = h >> 18 & 7; const bool steps = h >> 6 & 1; uint64_t a = 0; int have = 0;
+    const auto get = [&](int w) { if (have < w) { a |= (uint64_t)*o++ << have; have += 32; } const uint32_t v = (uint32_t)(a & ((1ULL << w) - 1)); a >>= w; have -= w; return v; };
+    int32_t t = s.blockFirst[(size_t)block]; const uint16_t c0 = (uint16_t)cv; const u8 v0 = (u8)(cv >> 16);
+    if (!ws) for (int i = 0; i < n; i++) to[i].start = t; else if (steps) for (int i = 0; i < n; i++) to[i].start = t += (int32_t)get(ws); else for (int i = 0; i < n; i++) to[i].start = t + (int32_t)get(ws);
+    if (!wl) for (int i = 0; i < n; i++) to[i].end = to[i].start + (int32_t)least - 1; else for (int i = 0; i < n; i++) to[i].end = to[i].start + (int32_t)(least + get(wl)) - 1;
+    if (!wc) for (int i = 0; i < n; i++) to[i].color = c0; else for (int i = 0; i < n; i++) to[i].color = (uint16_t)(c0 + get(wc));
+    if (!wv) for (int i = 0; i < n; i++) to[i].velocity = v0; else for (int i = 0; i < n; i++) to[i].velocity = (u8)(v0 + get(wv));
 }
 void NoteView::move(int64_t i) {
-    if (n->onDisk()) { const int64_t k = i / Notes::PIECE; keep = n->get(k); lo = k * Notes::PIECE; hi = lo + Notes::PIECE; } else { keep = n->pieces[0]; lo = 0; hi = n->count; }
-    base = keep->p;
+    if (key < 0 || i < s->keyAt[key] || i >= s->keyAt[key + 1]) key = (int)(std::upper_bound(s->keyAt, s->keyAt + 129, i) - s->keyAt) - 1;
+    const int64_t a = s->keyAt[key], b = (i - a) >> s->shift; lo = a + (b << s->shift); hi = std::min<int64_t>(lo + (1LL << s->shift), s->keyAt[key + 1]); if (own.empty()) own.resize((size_t)1 << s->shift);
+    s->note->unpack(s->blockAt[key] + b, (int)(hi - lo), own.data(), keep, kept); base = own.data();
 }
 int64_t Song::noteAfter(NoteView &v, int k, int t) const {
     const auto a = blockFirst.begin() + blockAt[k], z = blockFirst.begin() + blockAt[k + 1]; const int64_t b = std::upper_bound(a, z, t) - a;
@@ -171,8 +222,8 @@ void Song::read(const Told &t, const std::string &tmp) {
         if (bad) std::rethrow_exception(bad);
         if (stop) throw Cancelled();
     };
-    std::string reading = "Loading notes"; const std::string counting = "Counting notes", loading = "Reading the file"; std::atomic<int64_t> done{0};
-    if (paging != ALWAYS && size <= std::min<int64_t>(memory / 4, 512LL << 20)) {
+    const std::string reading = "Loading notes", counting = "Counting notes", loading = "Reading the file"; std::atomic<int64_t> done{0};
+    if (paging != ALWAYS && size <= std::min<int64_t>(memory / 8, 64LL << 20)) {
         whole.resize((size_t)size); const int64_t piece = 8 << 20; how.begin(Loading::READ, size);
         each((int)((size + piece - 1) / piece), [&](int i) { const int64_t at = i * piece, n = std::min(piece, size - at); if (file->read(at, whole.data() + at, n) < n) throw Fail("The file could not be read."); how.done[Loading::READ] += n; say(loading, done += n, size); });
     }
@@ -214,9 +265,7 @@ void Song::read(const Told &t, const std::string &tmp) {
         if (all.key[k] > INT_MAX - 16) throw Fail("This song has over two billion notes on one key, more than can be opened.");
     }
     notes = keyAt[128]; events = all.events; if (!notes) { minNote = 21; maxNote = 108; }
-    const bool out = paging == ALWAYS || (paging == AUTO && notes * (int64_t)sizeof(Note) > memory); how.done[Loading::MERGE] = 1; if (out) how.paged = notes * (int64_t)sizeof(Note); if (out) reading = "Loading notes (page file, " + sizeText(notes * (int64_t)sizeof(Note)) + ")";
-    try { note.reset(new Notes(notes, tmp, out ? -1 : INT64_MAX)); } catch (const std::bad_alloc &) { throw Fail("The " + ::count(notes) + " notes of this song need " + sizeText(notes * (int64_t)sizeof(Note)) + " of memory, more than there is. Turn the page file on in Preferences > Interface."); }
-
+    if (events >> 32) throw Fail("This song has over four billion events, more than can be opened.");
     how.done[Loading::MERGE] = 2;
     // --- the song cut into slices of time with about as many events each, at the start of cells
     int coarse = 0; for (int g : grain) coarse = std::max(coarse, g);
@@ -232,7 +281,7 @@ void Song::read(const Told &t, const std::string &tmp) {
     for (int k = 0; k < 128; k++) blockAt[k + 1] = blockAt[k] + ((keyAt[k + 1] - keyAt[k] + (1LL << shift) - 1) >> shift);
     blockFirst.assign(blockAt[128], 0); blockMax.assign(blockAt[128], -1); blockPeak.resize(blockAt[128]);
     const int n = (int)(totalUs / bin) + 2, per = bin / unit; begun.assign(n, 0); ended.assign(n, 0); ccs.assign(n, 0);
-    std::vector<NoteView> add(128, NoteView(note.get())), end = add; int64_t at[128]; memcpy(at, keyAt, sizeof at);
+    note.reset(new Notes(*this, tmp, paging == ALWAYS ? 0 : paging == NEVER ? INT64_MAX : memory)); int64_t at[128]; memcpy(at, keyAt, sizeof at); std::vector<Note> ready;
     std::vector<std::unique_ptr<int32_t[]>> open((size_t)tracks * 16);        // (each channel's sounding notes by key: the latest, from its key's first; each knows the one before by its end)
     const int64_t apart = std::max<int64_t>(20000, events / std::max<int64_t>(4, std::min<int64_t>(1000, (64LL << 20) / (tracks * 24 + 8400))));
     std::vector<int32_t> set(16 * 131, -1); int64_t e = 0, marked = 0; std::atomic<int64_t> first{INT64_MAX}; int turn = 0; std::condition_variable next; std::mutex order2;
@@ -286,32 +335,29 @@ void Song::read(const Told &t, const std::string &tmp) {
         }
         for (const Off &o : w.offs) {       // (of notes from slices before)
             int32_t *k = open[o.slot].get(); if (!k || k[o.key] < 0) continue;
-            const int64_t i = keyAt[o.key] + k[o.key]; Note &x = end[o.key][i]; k[o.key] = -2 - x.end; x.end = o.time; finish(o.key, i, o.time); begun[std::min(n - 1, x.start / per)]++; ended[std::min(n - 1, o.time / per)]++;
+            const int64_t rel = k[o.key]; Note &x = note->open(o.key, rel); begun[std::min(n - 1, x.start / per)]++; k[o.key] = -2 - x.end; note->ends(o.key, rel, o.time); finish(o.key, keyAt[o.key] + rel, o.time); ended[std::min(n - 1, o.time / per)]++;
         }
-        const int32_t mask = (1 << shift) - 1;
+        const int32_t mask = (1 << shift) - 1; if (ready.empty()) ready.resize((size_t)mask + 1);
         for (int key = 0; key < 128; key++) for (const Own *x = w.n.data() + keys[key], *z = w.n.data() + keys[key + 1]; x < z; ) {       // (block by block)
             const int64_t i = at[key]; int32_t rel = (int32_t)(i - keyAt[key]); const int64_t b = blockAt[key] + (rel >> shift); if ((rel & mask) == 0) blockFirst[b] = x->start;
-            int32_t top = blockMax[b]; const int64_t many = std::min<int64_t>(z - x, mask + 1 - (rel & mask)); at[key] += many; NoteView &to = add[key];
-            for (int64_t j = 0; j < many; ) {
-                const int64_t room = std::min(many - j, to.left(i + j)); Note *o = &to[i + j];
-                for (int64_t k = 0; k < room; k++, x++, o++, rel++) { o->start = x->start; o->end = x->end; o->color = x->color; o->velocity = x->velocity; o->spare = 0; if (x->end > top) top = x->end; if (x->end < 0) { Left &y = w.left[(size_t)((int64_t)x->end - OPEN)]; y.i = (uint32_t)rel; y.key = key; } }
-                j += room;
-            }
-            blockMax[b] = top;
+            int32_t top = blockMax[b]; const int64_t many = std::min<int64_t>(z - x, mask + 1 - (rel & mask)); at[key] += many; Note *o = ready.data();
+            for (int64_t k = 0; k < many; k++, x++, o++, rel++) { o->start = x->start; o->end = x->end; o->color = x->color; o->velocity = x->velocity; if (x->end > top) top = x->end; if (x->end < 0) { Left &y = w.left[(size_t)((int64_t)x->end - OPEN)]; y.i = (uint32_t)rel; y.key = key; } }
+            blockMax[b] = top; note->add(key, ready.data(), (int)many);
         }
-        for (const Left &x : w.left) { auto &k = open[x.slot]; if (!k) { k.reset(new int32_t[128]); std::fill(k.get(), k.get() + 128, -1); } end[x.key][keyAt[x.key] + (int32_t)x.i].end = -2 - k[x.key]; k[x.key] = (int32_t)x.i; }
+        for (const Left &x : w.left) { auto &k = open[x.slot]; if (!k) { k.reset(new int32_t[128]); std::fill(k.get(), k.get() + 128, -1); } note->open(x.key, (int32_t)x.i).end = -2 - k[x.key]; k[x.key] = (int32_t)x.i; }
         for (int i = 0; i < bins; i++) { begun[bin0 + i] += w.begun[i]; ended[bin0 + i] += w.ended[i]; ccs[bin0 + i] += w.cc[i]; }
         for (int i = 0; i < 16 * 131; i++) if (w.set[i] >= 0) set[i] = w.set[i];
-        e += evs; turn++; l.unlock(); next.notify_all(); how.done[Loading::PAIR] += evs; say(reading, e, events);
+        e += evs; turn++; how.paged = note->paged; l.unlock(); next.notify_all(); how.done[Loading::PAIR] += evs; say(reading, e, events);
         std::lock_guard<std::mutex> l2(m); idle.push_back(std::move(own));
     });
     how.end(Loading::BUILD); how.end(Loading::PAIR); how.begin(Loading::FINISH, 1);
-    for (size_t o = 0; o < open.size(); o++) if (open[o]) for (int key = 0; key < 128; key++) for (int32_t r = open[o][key]; r >= 0; ) { const int64_t i = keyAt[key] + r; Note &x = end[key][i]; r = -2 - x.end; x.end = x.start - 1; finish(key, i, x.end); }
+    for (size_t o = 0; o < open.size(); o++) if (open[o]) for (int key = 0; key < 128; key++) for (int32_t r = open[o][key]; r >= 0; ) { const int32_t rel = r; const Note &x = note->open(key, rel); const int32_t v = x.start - 1; r = -2 - x.end; note->ends(key, rel, v); finish(key, keyAt[key] + rel, v); }
+    note->done(); if (whole.size() > (16u << 20)) std::vector<u8>().swap(whole);        // (what is played is read from the file)
     for (int k = 0; k < 128; k++) { int32_t peak = -1; for (int64_t b = blockAt[k]; b < blockAt[k + 1]; b++) blockPeak[b] = peak = std::max(peak, blockMax[b]); }
     ti = 0; firstNoteUs = first == INT64_MAX ? 0 : std::max<int64_t>(0, usOf(first, ti));
     for (int i = 1; i < n; i++) { begun[i] += begun[i - 1]; ended[i] += ended[i - 1]; ccs[i] += ccs[i - 1]; }
     maxNps_.resize(n); maxPoly_.resize(n); const int sec = std::max(1, 1000000 / bin);
-    for (int i = 0; i < n; i++) { const int a = (int)(begun[i] - (i >= sec ? begun[i - sec] : 0)), p = (int)(begun[i] - ended[i]); maxNps_[i] = i ? std::max(maxNps_[i - 1], a) : a; maxPoly_[i] = i ? std::max(maxPoly_[i - 1], p) : p; }
+    for (int i = 0; i < n; i++) { const int a = (int)(begun[i] - (i >= sec ? begun[i - sec] : 0)), p = (int)((int64_t)begun[i] - ended[i]); maxNps_[i] = i ? std::max(maxNps_[i - 1], a) : a; maxPoly_[i] = i ? std::max(maxPoly_[i - 1], p) : p; }
     how.end(Loading::FINISH);
 }
 
@@ -336,7 +382,7 @@ void Events::next() {
     if (msg) note(set, msg & 0xFF, msg >> 8 & 0xFF, (int)msg);
     while (!m->q.empty()) {
         Track &k = m->top(); if (k.tick != tick) { tick = k.tick; time = (int32_t)(song->usOf(tick, tempo) / song->unit); }
-        const bool good = k.event() == 1; if (good) msg = k.status | k.d1 << 8 | k.d2 << 16;
+        const int from = m->q[0]; const bool good = k.event() == 1; if (good) { msg = k.status | k.d1 << 8 | k.d2 << 16; track = from; }
         m->on(); if (good) return;
     }
     has = false; msg = 0;

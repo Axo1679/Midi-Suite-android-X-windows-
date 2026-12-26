@@ -1,6 +1,6 @@
 #include "Player.h"
 
-Player::Player(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, double ahead) : song(s), synth(set, f), rate(set.rate),
+Player::Player(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, double ahead) : arts(s->tracks), song(s), synth(set, f), rate(set.rate),
     ring((size_t)std::max(4.0, std::min(ahead, 60.0) * set.rate / N)), nextUs(startUs()), shown(startUs()) {
     maker = std::thread([this] { if (Crew::begin) Crew::begin(true); make(); });
 }
@@ -58,14 +58,23 @@ void Player::pull(float *l, float *r, int frames, double when) {
             now = 0; inBlock = 0; taken.store(d, std::memory_order_release); continue;
         }
         if (k >= made.load(std::memory_order_acquire)) {
-            if (!waiting) { waiting = true; if (heards > 0) { const Heard &h = heard[(heards - 1) % 128]; if (h.epoch == e) { gaps_++; const double at = when + (double)done / rate; say(at, h.us + (int64_t)((at - h.at) * 1e6 * h.speed), 0, e); } } }
-            memset(l + done, 0, (frames - done) * sizeof(float)); memset(r + done, 0, (frames - done) * sizeof(float)); now = 0; return;
+            // (nothing was made in time: a short fade, then silence. The song goes on meanwhile, and the synth takes it up where it is by then)
+            if (heards > 0) { const Heard &h = heard[(heards - 1) % 128]; if (h.epoch == e) { if (!waiting) { gaps_++; waiting = true; } late = h.us + (int64_t)((when + (double)frames / rate - h.at) * 1e6 * h.speed); lateOf = e; } }
+            float a = lastL, b = lastR; for (int i = done; i < frames; i++) { l[i] = a; r[i] = b; a *= 0.97f; b *= 0.97f; if (std::fabs(a) + std::fabs(b) < 1e-6f) a = b = 0; } lastL = a; lastR = b; now = 0; return;
         }
         const Block &b = ring[k % ring.size()];
+        if (waiting && inBlock == 0) {
+            const Heard &h = heard[(heards - 1) % 128];
+            if (h.epoch == e && b.epoch == e) {
+                const double off = b.us - (h.us + (when + (double)done / rate - h.at) * 1e6 * h.speed), len = N * 1e6 / rate * b.speed;        // (how long until it is due, in the song's time)
+                if (off < -len / 2) { taken.store(k + 1, std::memory_order_release); continue; }       // (too late)
+                if (off > len / 2) { const int n = std::min(frames - done, std::max(1, (int)(off / b.speed * 1e-6 * rate))); for (int i = 0; i < n; i++) { l[done + i] = lastL; r[done + i] = lastR; lastL *= 0.97f; lastR *= 0.97f; } done += n; continue; }
+            }
+        }
         say(when + (double)done / rate, b.us + (int64_t)(inBlock * 1e6 / rate * b.speed), b.speed, b.epoch); waiting = false;
         const int n = std::min(frames - done, N - inBlock); const float step = std::max(-1.f / 256, std::min(1.f / 256, (gain - now) / n)); const float to = gain;
         for (int i = 0; i < n; i++) { now += step; if ((step > 0 && now > to) || (step < 0 && now < to)) now = to; l[done + i] = b.l[inBlock + i] * now; r[done + i] = b.r[inBlock + i] * now; }
-        done += n; inBlock += n; if (inBlock == N) { inBlock = 0; taken.store(k + 1, std::memory_order_release); }
+        lastL = l[done + n - 1]; lastR = r[done + n - 1]; done += n; inBlock += n; if (inBlock == N) { inBlock = 0; taken.store(k + 1, std::memory_order_release); }
     }
 }
 
@@ -89,9 +98,14 @@ void Player::make() {
             }
         }
         at.clear(); msg.clear();
-        if (fresh) { ev.seek(us); chase(ev); std::fill(last.begin(), last.end(), -1); }
+        if (fresh) { ev.seek(us); chase(ev); std::fill(last.begin(), last.end(), -1); arts.reset(); behind = 0; }
+        const int unit = song->unit; const int64_t due = lateOf == epoch ? late.load() : INT64_MIN;
+        if (!fresh && lead == 0 && due > us) {      // (behind: over what should have been heard already, but for what the notes' ends and the controllers in it change; with some time in hand)
+            behind = std::min(behind + 1, 8); us = due + (int64_t)((0.02 + 0.03 * behind) * 1e6 * sp); frac = 0; degraded = std::max(degraded.load(), std::min(1.0, 0.25 * behind));
+            for (; ev.more(); ev.next()) { const int64_t t = ev.time * (int64_t)unit; if (t >= us) break; const int x = (int)ev.msg; if ((x & 0xF0) == 0x90 && (x >> 16) > 0) continue; if (arts.takes(ev.track, ev.msg, t / 1000)) add(0, x); }
+        } else if (behind > 0 && bufferedSecs() > 0.3) behind = 0;
         ease();
-        const double len = N * 1e6 / rate * sp; const int64_t to = lead == 1 ? to0 : us + (int64_t)(len + frac); const int unit = song->unit;
+        const double len = N * 1e6 / rate * sp; const int64_t to = lead == 1 ? to0 : us + (int64_t)(len + frac);
         const int cut = std::max(minVelocity.load(), (int)((degraded - 0.5) * 60)); const bool col = collapse || degraded > 0.3;       // (voices go first, notes only when that is not enough)
         for (; ev.more(); ev.next()) {
             const int64_t t = ev.time * (int64_t)unit; if (t >= to) break;
@@ -101,6 +115,7 @@ void Player::make() {
                 const int k = (x & 15) << 7 | (x >> 8 & 127); if (col && last[k] == ev.time) continue;      // (stacked: one voice for the same key and channel at the same moment)
                 last[k] = ev.time;
             }
+            if (!arts.takes(ev.track, ev.msg, t / 1000)) continue;
             add((int)std::max(0.0, std::min(N - 1.0, (t - us) * 1e-6 * rate / sp)), x);
         }
         synth.render(at.data(), msg.data(), (int)at.size(), l.data(), r.data(), N);
@@ -127,7 +142,14 @@ void Player::chase(Events &e) {
 /// Lighter when the ring runs low: fewer voices first, then without the quietest notes. Back slowly, or it would pump.
 void Player::ease() {
     double want = 0; const double d = degraded; const int cpu = maxCpu;
-    if (degradeOn && !paused_) { const double have = bufferedSecs(), low = std::min(1.5, ringSecs() * 0.5); if (have < low && synth.load() > 0.6) want = 1 - have / low; }
+    if (degradeOn && !paused_) { const double have = bufferedSecs(), low = std::min(3.0, ringSecs() * 0.5); if (have < low && synth.load() > 0.6) want = 1 - have / low; }
     if (cpu > 0 && synth.load() * 100 > cpu) want = std::max(want, std::min(1.0, (synth.load() * 100 / cpu - 1) * 0.5 + d));
-    double x = want > d ? std::min(want, d + 0.03) : std::max(want, d - 0.001); degraded = x = x < 0.005 ? 0 : x; synth.degrade(1 - x * 0.85);
+    double x = want > d ? std::min(want, d + 0.03) : std::max(want, d - 0.001); degraded = x = x < 0.005 ? 0 : x; 
+    // (and no more voices than it can make in time, by what the present ones take)
+    if ((degradeOn || behind > 0) && !paused_) {
+        const double have = bufferedSecs(), low = std::min(3.0, ringSecs() * 0.5), load = synth.load();
+        if (rest > 0) rest--; else if (have < low && load > 0.85) { rest = 12; fit = std::max(0.002, std::min(fit, (double)synth.voices() / std::max(1, synth.settings().voices) / load * (have < low / 3 ? 0.6 : 0.85))); }      // (its effect on the load takes a moment)
+        else if (load < 0.75) fit = std::min(1.0, fit * 1.003 + 0.0002);
+    } else fit = 1;
+    lighter = fit < 0.995 ? 1 - fit : 0; synth.degrade(std::min(fit, 1 - x * 0.85));
 }

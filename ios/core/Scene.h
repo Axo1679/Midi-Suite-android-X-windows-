@@ -43,7 +43,7 @@ public:
     /// A colour for each of the notes'.
     const std::vector<Tint> &tints(const ViewSettings &v);
 private:
-    struct Share { Quads q; std::vector<int> next; std::vector<int64_t> found; NoteView see; int root(int i) { while (next[i] != i) { next[i] = next[next[i]]; i = next[i]; } return i; } };
+    struct Share { Quads q; std::vector<int> next; std::vector<Note> found; NoteView see; int root(int i) { while (next[i] != i) { next[i] = next[next[i]]; i = next[i]; } return i; } };
     void globals(const ViewSettings &v, int64_t t); void background(Quads &q); void measures(Quads &q); void notes(Share &x, int k); void keys(Quads &q); void keysFlat(Quads &q); float noteX(int k) const;
     std::shared_ptr<Song> song; std::vector<Tint> tint; std::vector<int> tintsFor; bool tintsLoop = false; Tint bkg, red; int bkgFor = -1, redFor = -1;
     int w, h, startNote, endNote; float nx = 0, ny = 0, ncx, ncy, wcx, u = 1; int64_t now, span, rnd; bool clean, lines, flat; Share shares[PARTS]; const Tint *lit[129];

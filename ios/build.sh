@@ -5,7 +5,7 @@ cd "$(dirname "$0")"; kind=${1:-device}; out=$PWD/build/$kind-$(date +%s); mkdir
 if [ "$kind" = device ]; then app=$out/Payload/MidiSuite.app; sdk=iphoneos; version=-miphoneos-version-min; arch=arm64; else app=$out/MidiSuite.app; sdk=iphonesimulator; version=-mios-simulator-version-min; arch=$(uname -m); fi
 mkdir -p "$app"
 flags=(-arch "$arch" -isysroot "$(xcrun --sdk $sdk --show-sdk-path)" -std=c++17 -O3 -ffp-contract=off -fobjc-arc -fvisibility=hidden -DNDEBUG -DGLES_SILENCE_DEPRECATION -Wall -Wno-deprecated-declarations -Wno-missing-braces)
-frameworks=(); for f in UIKit Foundation QuartzCore OpenGLES AVFoundation AudioToolbox CoreGraphics CoreText CoreMedia CoreVideo; do frameworks+=(-framework $f); done
+frameworks=(); for f in UIKit Foundation QuartzCore OpenGLES AVFoundation AudioToolbox CoreGraphics CoreText CoreMedia CoreVideo Metal; do frameworks+=(-framework $f); done
 build() {       # (the oldest iOS it is for)
     local pids=() objects=() f o p; for f in core/*.cpp app/*.mm; do o=$out/obj/$(basename "$f").o; objects+=("$o"); xcrun --sdk $sdk clang++ "${flags[@]}" "$version=$1" -c "$f" -o "$o" & pids+=($!); done
     for p in "${pids[@]}"; do wait "$p" || return 1; done

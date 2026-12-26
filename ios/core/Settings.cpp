@@ -2,10 +2,10 @@
 
 Settings::Settings() { synthDefaults(); }
 void Settings::synthDefaults() {
-    const int cores = (int)std::thread::hardware_concurrency(); synth = SynthSettings(); synth.voices = cores >= 6 ? 1000 : 500; synth.threads = cores >= 6 ? 4 : cores >= 3 ? 2 : 1; sinc = preload = false; autoLoad = true; sincPoints = 8; knob = 1;
+    const int cores = (int)std::thread::hardware_concurrency(); const bool gpu = synth.gpu; synth = SynthSettings(); synth.gpu = gpu; synth.voices = cores >= 6 ? 1000 : 500; synth.threads = cores >= 6 ? 4 : cores >= 3 ? 2 : 1; sinc = preload = false; autoLoad = true; sincPoints = 8; knob = 1;
 }
 void Settings::playerDefaults() {
-    Settings d; d.synth = synth; d.sinc = sinc; d.preload = preload; d.autoLoad = autoLoad; d.sincPoints = sincPoints; d.knob = knob; d.volume = volume; d.mute = mute; d.trail.on = trail.on; d.graphs.on = graphs.on; d.view.keyboard = view.keyboard; d.view.noteSpeed = view.noteSpeed; *this = d;
+    Settings d; d.synth = synth; d.synth.gpu = false; d.sinc = sinc; d.preload = preload; d.autoLoad = autoLoad; d.sincPoints = sincPoints; d.knob = knob; d.volume = volume; d.mute = mute; d.trail.on = trail.on; d.graphs.on = graphs.on; d.view.keyboard = view.keyboard; d.view.noteSpeed = view.noteSpeed; *this = d;
 }
 namespace {
 struct Save {
@@ -23,7 +23,7 @@ struct Load {
     void operator()(const char *n, double &v) { if (const char *s = get(n)) { char *e; const double x = strtod(s, &e); if (!*e && std::isfinite(x)) v = x; } }
     void operator()(const char *n, std::vector<int> &v) { if (const char *s = get(n)) { std::vector<int> r; char *e; while (*s) { r.push_back((int)strtol(s, &e, 10) & 0xFFFFFF); if (*e != ',') return; s = e + 1; } if (!r.empty() && r.size() <= 128) v = r; } }
 };
-template <class F> void all(Settings &s, F f) { s.own(f); f.at = "view."; s.view.each(f); f.at = "trail."; s.trail.each(f); f.at = "graphs."; s.graphs.each(f); }
+template <class F> void all(Settings &s, F f) { s.own(f); f.at = "view."; s.view.each(f); f.at = "trail."; s.trail.each(f); f.at = "graphs."; s.graphs.each(f); f.at = "look."; s.look.each(f); }
 int in(int v, int lo, int hi) { return std::max(lo, std::min(hi, v)); }
 }
 std::string Settings::save() { std::string o; all(*this, Save{ o, "" }); return o; }
@@ -32,15 +32,15 @@ void Settings::load(const std::string &text) {
     all(*this, Load{ m, "" }); fix();
 }
 void Settings::fix() {
-    graphs.fix(); view.keys = in(view.keys, 0, 3); view.firstKey = in(view.firstKey, 0, 127); view.lastKey = in(view.lastKey, 0, 127); view.noteSpeed = std::max(0.0005, std::min(1000.0, view.noteSpeed)); if (view.colors.empty()) view.colors = Tint::palette(16);
-    ssPfa = in(ssPfa, 1, 4); ssTrail = in(ssTrail, 1, 4); fpsMode = in(fpsMode, 0, 2); paging = in(paging, 0, 2); fpsLimit = in(fpsLimit, 10, FPS_MOST); statCorner &= 3; statPx = in(statPx, 6, 40); ahead = in(ahead, 1, 60); minVel = in(minVel, 1, 127); volume = std::max(0.0, std::min(1.0, volume)); skipSecs = std::max(0.1, std::min(600.0, skipSecs));
+    graphs.fix(); look.quality = in(look.quality, 0, 2); view.keys = in(view.keys, 0, 3); view.firstKey = in(view.firstKey, 0, 127); view.lastKey = in(view.lastKey, 0, 127); view.noteSpeed = std::max(0.0005, std::min(1000.0, view.noteSpeed)); if (view.colors.empty()) view.colors = Tint::palette(16);
+    ssPfa = in(ssPfa, 1, 4); ssTrail = in(ssTrail, 1, 4); fpsMode = in(fpsMode, 0, 2); paging = in(paging, 0, 2); fpsLimit = in(fpsLimit, 10, FPS_MOST); statCorner &= 3; statPx = in(statPx, 6, 40); ahead = in(ahead, 1, 60); minVel = in(minVel, 1, 127); arts = in(arts, 0, 2); volume = std::max(0.0, std::min(1.0, volume)); skipSecs = std::max(0.1, std::min(600.0, skipSecs));
     SynthSettings &s = synth; if (s.rate != 22050 && s.rate != 32000 && s.rate != 44100 && s.rate != 96000) s.rate = 48000;
     s.voices = in(s.voices, 1, 100000); s.threads = in(s.threads, 1, 16); s.maxCpu = in(s.maxCpu, 0, 100); s.nps = in(s.nps, 0, 1000000); vidW = in(vidW, 128, 4096) & ~1; vidH = in(vidH, 128, 4096) & ~1; vidFps = in(vidFps, 1, 120); vidRate = in(vidRate, 1, 200); vidSsaa = in(vidSsaa, 0, 4); if (sincPoints != 16 && sincPoints != 32 && sincPoints != 64) sincPoints = 8; s.transpose = in(s.transpose, -127, 127);
 }
 std::string decimal(double v, int most) { char b[64]; snprintf(b, sizeof b, "%.*f", most, v); std::string s = b; if (most > 0) { while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); } return s == "-0" ? "0" : s; }
 
-const char *const Stats::LABELS[LINES] = { "Time:", "FPS:", "Tempo:", "Notes:", "NPS:", "Max NPS:", "Polyphony:", "Max Poly:", "CC events:", "Audio buffer:", "Degraded:", "Voices:", "Synth CPU:", "GPU load:" };
-const char *const Stats::NAMES[LINES] = { "Time", "Frame rate", "Tempo (BPM)", "Notes passed", "NPS", "Max NPS (so far)", "Polyphony", "Max Poly (so far)", "CC events passed", "Audio buffer", "Degraded", "Synth voices", "Synth CPU", "GPU load" };
+const char *const Stats::LABELS[LINES] = { "Time:", "FPS:", "Tempo:", "Notes:", "NPS:", "Max NPS:", "Polyphony:", "Max Poly:", "CC events:", "Audio buffer:", "Degraded:", "Voices:", "Synth load:", "GPU load:" };
+const char *const Stats::NAMES[LINES] = { "Time", "Frame rate", "Tempo (BPM)", "Notes passed", "NPS", "Max NPS (so far)", "Polyphony", "Max Poly (so far)", "CC events passed", "Audio buffer", "Degraded", "Synth voices", "Synth load", "GPU load" };
 std::string Stats::clock(int64_t us) { char b[48]; const bool less = us < 0; us = std::llabs(us); snprintf(b, sizeof b, "%s%lld:%04.1f", less ? "-" : "", (long long)(us / 60000000), (double)(us % 60000000 / 100000) / 10.0); return b; }
 void Stats::values(std::string *v, const Song &s, int64_t t, double fps) {
     char b[48]; v[0] = clock(t) + " / " + clock(s.totalUs); snprintf(b, sizeof b, "%.1f", fps); v[1] = b; snprintf(b, sizeof b, "%.2f BPM", 60000000.0 / s.tempoAt(t)); v[2] = b;

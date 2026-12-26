@@ -1,3 +1,6 @@
+#include <unistd.h>
+#include <limits.h>
+#include <stdlib.h>
 #import "UI.h"
 #include <objc/message.h>
 
@@ -15,10 +18,11 @@ void setOmniLook(void) { setLook(true); L.accent = rgb(0x0067C0); }
 void setMemoryLook(void) { setLook(false); L.bg = rgb(0x2B2B2B); L.field = rgb(0x202020); L.dim = rgb(0xC8C8C8); L.btnLine = rgb(0x555555); }
 void setCombinerLook(void) { setLook(false); L.bg = rgb(0); L.dim = rgb(0xA6A6A6); L.btnDown = rgb(0x666666); L.btnLine = rgb(0x333333); L.field = rgb(0); L.fieldLine = rgb(0x999999); L.accent = rgb(0x0078D7); L.line = rgb(0x3A3A3A); }
 UIView *glass(CGFloat radius) {
-    UIVisualEffect *e = nil; Class k = NSClassFromString(@"UIGlassEffect"); if (k) e = [k new]; const bool real = e != nil;
+    UIVisualEffect *e = nil; if (@available(iOS 26.0, *)) { Class k = NSClassFromString(@"UIGlassEffect"); if (k) e = [k new]; } const bool real = e != nil;     // (some older systems hold an unfinished class of that name)
     if (!e) e = [UIBlurEffect effectWithStyle:L.dark ? UIBlurEffectStyleDark : UIBlurEffectStyleExtraLight];
     UIVisualEffectView *v = [[UIVisualEffectView alloc] initWithEffect:e]; v.userInteractionEnabled = NO; v.layer.cornerRadius = radius;
-    if (!real) { v.clipsToBounds = YES; v.layer.borderWidth = 0.5; v.layer.borderColor = [UIColor colorWithWhite:L.dark ? 1 : 0 alpha:0.18].CGColor; return v; }
+    if (@available(iOS 13.0, *)) v.overrideUserInterfaceStyle = L.dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;     // (the page's, not the app's own dark: the text on it is black on a light page)
+    if (!real) { v.contentView.backgroundColor = L.dark ? [UIColor colorWithWhite:0.17 alpha:0.5] : [UIColor colorWithWhite:0.97 alpha:0.65]; v.clipsToBounds = YES; v.layer.borderWidth = 0.5; v.layer.borderColor = [UIColor colorWithWhite:L.dark ? 1 : 0 alpha:0.18].CGColor; return v; }
     // (its corners, by iPadOS 26's own way; not named here, so the app can still be built for iOS 10)
     Class r = NSClassFromString(@"UICornerRadius"), c = NSClassFromString(@"UICornerConfiguration"); const SEL a = NSSelectorFromString(@"fixedRadius:"), b = NSSelectorFromString(@"configurationWithUniformRadius:"), to = NSSelectorFromString(@"setCornerConfiguration:");
     if (r && c && [r respondsToSelector:a] && [c respondsToSelector:b] && [v respondsToSelector:to]) { id x = ((id (*)(id, SEL, CGFloat))objc_msgSend)(r, a, radius); id y = ((id (*)(id, SEL, id))objc_msgSend)(c, b, x); ((void (*)(id, SEL, id))objc_msgSend)(v, to, y); }
@@ -217,4 +221,16 @@ void choose(UIView *at, NSString *title, NSArray<NSString *> *items, ToInt a) {
 }
 void tell(NSString *title, NSString *message) {
     UIAlertController *c = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert]; [c addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]]; [front() presentViewController:c animated:YES completion:nil];
+}
+
+// ------------------------------------------------------------------ choosing files
+
+BOOL filesByCopy = [NSUserDefaults respondsToSelector:NSSelectorFromString(@"lcGuestAppId")];       // (LiveContainer's own addition to that class)
+UIDocumentPickerViewController *filePicker(NSString *type, BOOL more, id<UIDocumentPickerDelegate> to) {
+    // (a whole folder is never handed over as a copy)
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[ type ] inMode:filesByCopy && ![type isEqualToString:@"public.folder"] ? UIDocumentPickerModeImport : UIDocumentPickerModeOpen]; p.delegate = to; if (@available(iOS 11.0, *)) p.allowsMultipleSelection = more; return p;
+}
+void dropCopy(NSURL *u) {
+    char a[PATH_MAX], b[PATH_MAX]; if (!filesByCopy || !realpath(u.fileSystemRepresentation, a) || !realpath(NSTemporaryDirectory().fileSystemRepresentation, b)) return;
+    const size_t n = strlen(b); if (n > 1 && !strncmp(a, b, n)) unlink(a);
 }

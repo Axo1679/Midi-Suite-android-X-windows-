@@ -21,6 +21,8 @@
 - (void)limit:(double)secs;
 @end
 void videoAway(BOOL away);
+/// How fast the processor and the graphics chip make the song's densest part, in words, and whether they sound the same. Takes seconds: not for the main thread.
+std::string compareSynth(std::shared_ptr<Song> song, SynthSettings s, std::shared_ptr<FontList> f, bool collapse);
 /// Gives the painter the user's picture for behind the 3D view, if there is one.
 void loadPhoto(Painter &p);
 NSString *photoFile(void);

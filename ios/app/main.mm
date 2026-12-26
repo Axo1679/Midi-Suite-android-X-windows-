@@ -2,6 +2,7 @@
 #import "Home.h"
 #include <pthread/qos.h>
 
+void metalChip();
 @interface App : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @end
@@ -9,6 +10,7 @@
 - (BOOL)application:(UIApplication *)a didFinishLaunchingWithOptions:(NSDictionary *)o {
     NSFileManager *m = NSFileManager.defaultManager; NSString *t = NSTemporaryDirectory(); for (NSString *f in [m contentsOfDirectoryAtPath:t error:nil]) if ([f hasPrefix:@"song"] || [f hasPrefix:@"notes"]) [m removeItemAtPath:[t stringByAppendingPathComponent:f] error:nil];
     Crew::begin = [](bool calm) { pthread_set_qos_class_self_np(calm ? QOS_CLASS_USER_INITIATED : QOS_CLASS_USER_INTERACTIVE, 0); }; const int64_t ram = (int64_t)NSProcessInfo.processInfo.physicalMemory; Song::memory = ram / 5; SoundBank::budget = ram / 5;      // (more notes than this go to a file: iOS ends apps that use too much)
+    metalChip();
     S.load([NSUserDefaults.standardUserDefaults stringForKey:@"settings"].UTF8String ?: ""); setLook(S.lightTheme); Fonts::start();
     Song::paging = S.paging; _home = [Home new]; _screen = _home.player; self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds]; self.window.rootViewController = _home; [self.window makeKeyAndVisible];
     // (for the test run in the simulator: opens the demo song, then a page of the menus)

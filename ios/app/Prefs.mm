@@ -5,13 +5,14 @@
 #import "Screen.h"
 #import "Video.h"
 
-static NSString *const TABS[] = { @"Notes & keys", @"Statistics", @"Audio", @"Interface", @"Misc", @"3D view", @"Graphs", @"Lists editor", @"Settings" };
+static NSString *const TABS[] = { @"Notes & keys", @"Statistics", @"Audio", @"Interface", @"Misc", @"3D view", @"Graphs", @"Lists editor", @"Settings", @"GPU / CPU", @"Graphics" };
+static const int PAGES[2][9] = { { 0, 1, 2, 3, 4, 5, 10, 6, 9 }, { 7, 8 } };      // (Preferences', OmniMIDI's)
 static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", @"3x3 (9 samples)", @"4x4 (16 samples)" ]; }
 
-@implementation PrefsPage { __weak Screen *_on; UIScrollView *_scroll; Column *_page; Flow *_tabs; Row *_head; NSMutableArray<Btn *> *_btn; int _picked, _first, _last; UIView *_cover; BOOL _omni; }
+@implementation PrefsPage { __weak Screen *_on; UIScrollView *_scroll; Column *_page; Flow *_tabs; Row *_head; NSMutableArray<Btn *> *_btn; int _picked, _count; const int *_pages; NSString *_speeds; BOOL _testing; UIView *_cover; BOOL _omni; }
 - (instancetype)initWith:(Screen *)s omni:(BOOL)omni {
     if ((self = [super initWithFrame:CGRectZero])) {
-        _on = s; _omni = omni; _picked = -1; _first = omni ? 7 : 0; _last = omni ? 8 : 6;
+        _on = s; _omni = omni; _picked = -1; _pages = PAGES[omni ? 1 : 0]; _count = omni ? 2 : 9;
         _scroll = [UIScrollView new]; _scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive; _scroll.alwaysBounceVertical = YES; [self addSubview:_scroll];
         [self look]; NSNotificationCenter *n = NSNotificationCenter.defaultCenter; [n addObserver:self selector:@selector(fonts) name:@"fonts" object:nil]; [n addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
     }
@@ -21,7 +22,7 @@ static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", 
 - (void)look {
     __weak PrefsPage *me = self; self.backgroundColor = look().bg; [_head removeFromSuperview]; [_tabs removeFromSuperview]; _head = [Row new]; UILabel *t = text(_omni ? @"OmniMIDI" : @"Preferences"); t.font = [UIFont boldSystemFontOfSize:16]; [_head add:t width:-1];
     if (!_omni) [_head add:[[Btn alloc] initWith:@"OK" act:^{ PrefsPage *p = me; if (p) [p->_on closePrefs]; }] width:70]; [self addSubview:_head];
-    _tabs = [Flow new]; _tabs.gap = 4; _btn = [NSMutableArray new]; for (int i = _first; i <= _last; i++) { Btn *b = [[Btn alloc] initWith:TABS[i] act:^{ PrefsPage *p = me; if (p) { [p tab:i]; if (!p->_omni) [p->_on seen]; } }]; [_btn addObject:b]; [_tabs add:b width:0]; } [self addSubview:_tabs]; [self setNeedsLayout];
+    _tabs = [Flow new]; _tabs.gap = 4; _btn = [NSMutableArray new]; for (int j = 0; j < _count; j++) { const int i = _pages[j]; Btn *b = [[Btn alloc] initWith:TABS[i] act:^{ PrefsPage *p = me; if (p) { [p tab:i]; if (!p->_omni) [p->_on seen]; } }]; [_btn addObject:b]; [_tabs add:b width:0]; } [self addSubview:_tabs]; [self setNeedsLayout];
 }
 - (void)fonts { if (_now == 7 && !self.hidden) [self tab:7]; }
 - (void)keyboard:(NSNotification *)n { const CGRect k = [self convertRect:[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil]; const CGFloat over = MAX(0, CGRectGetMaxY(_scroll.frame) - k.origin.y); _scroll.contentInset = _scroll.scrollIndicatorInsets = UIEdgeInsetsMake(0, 0, CGRectIsEmpty(k) ? 0 : over, 0); }
@@ -29,13 +30,13 @@ static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", 
     [super layoutSubviews]; const CGFloat w = self.bounds.size.width, in = w - 20; _head.frame = CGRectMake(10, 6, in, [_head sizeThatFits:CGSizeMake(in, 100)].height); CGFloat y = CGRectGetMaxY(_head.frame) + 6; const CGFloat h = [_tabs sizeThatFits:CGSizeMake(in, 1000)].height; _tabs.frame = CGRectMake(10, y, in, h); y += h + 6;
     _scroll.frame = CGRectMake(0, y, w, MAX(0, self.bounds.size.height - y)); const CGFloat p = MIN(in, 1240), ph = [_page sizeThatFits:CGSizeMake(p, 1e6)].height; _page.frame = CGRectMake((w - p) / 2, 0, p, ph); _scroll.contentSize = CGSizeMake(w, ph + (_omni ? underBar() : 0)); _cover.frame = self.bounds;
 }
-- (BOOL)beside { return !_omni && (_now == 5 || _now == 6 || _now <= 1); }
+- (BOOL)beside { return !_omni && (_now == 5 || _now == 6 || _now == 10 || _now <= 1); }
 - (void)tab:(int)n {
-    const CGPoint at = n == _now ? _scroll.contentOffset : CGPointZero; [self endEditing:YES]; _now = n; for (int i = _first; i <= _last; i++) _btn[(NSUInteger)(i - _first)].lit = i == n;
+    const CGPoint at = n == _now ? _scroll.contentOffset : CGPointZero; [self endEditing:YES]; _now = n; for (int j = 0; j < _count; j++) _btn[(NSUInteger)j].lit = _pages[j] == n;
     [_page removeFromSuperview]; _page = [Column new]; _page.pad = UIEdgeInsetsMake(6, 0, 20, 0); Columns *c = [Columns new];
-    switch (n) { case 0: [self keys:c]; break; case 1: [self stats:c]; break; case 2: [self audio:c]; break; case 3: [self face:c]; break; case 4: [self misc:c]; break; case 5: [self trail:c]; break; case 6: [self graphs:c]; break; case 7: [self list:c]; break; default: [self synth:c]; }
+    switch (n) { case 0: [self keys:c]; break; case 1: [self stats:c]; break; case 2: [self audio:c]; break; case 3: [self face:c]; break; case 4: [self misc:c]; break; case 5: [self trail:c]; break; case 6: [self graphs:c]; break; case 7: [self list:c]; break; case 9: [self chips:c]; break; case 10: [self looks:c]; break; default: [self synth:c]; }
     [_page add:c top:0]; __weak PrefsPage *me = self;
-    if (n != 7) [_page add:[[Btn alloc] initWith:@"Restore Defaults" act:^{ PrefsPage *p = me; if (!p) return; if (p->_now == 8) { S.synthDefaults(); [p did:2]; } else { S.playerDefaults(); Song::paging = S.paging; p.theme = p.restart = YES; [p->_on seen]; } [p tab:p->_now]; }] top:14];
+    if (n != 7) [_page add:[[Btn alloc] initWith:@"Restore Defaults" act:^{ PrefsPage *p = me; if (!p) return; if (p->_now == 10) { S.look = LookSettings(); saveSettings(); [p->_on seen]; } else if (p->_now == 9) { S.cpuDraw = S.vidCpu = S.synth.gpu = false; saveSettings(); [p->_on heard:YES]; [p->_on seen]; } else if (p->_now == 8) { S.synthDefaults(); [p did:2]; } else { S.playerDefaults(); Song::paging = S.paging; p.theme = p.restart = YES; [p->_on seen]; } [p tab:p->_now]; }] top:14];
     [_scroll addSubview:_page]; [self setNeedsLayout]; [self layoutIfNeeded]; _scroll.contentOffset = CGPointMake(0, MAX(0, MIN(at.y, _scroll.contentSize.height - _scroll.bounds.size.height)));
 }
 
@@ -86,7 +87,49 @@ static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", 
     g = [self group:@"Pre-Render" in:p]; [self num:g :@"Render ahead:" :&S.ahead :1 :60 :@"seconds" heard:2]; [self sw:g :@"Auto-degrade when the audio would run out" :&S.degrade heard:1]; [self sw:g :@"Limiter (keeps the audio under full scale)" :&S.synth.limiter heard:1];
     [self sw:g :@"Reverb and chorus" :&S.synth.effects heard:1]; [self slide:g :@"Reverb" :0 :300 :S.synth.reverb * 100 :@"%" act:^(double x) { S.synth.reverb = x / 100; [me did:1]; }]; [self slide:g :@"Chorus" :0 :300 :S.synth.chorus * 100 :@"%" act:^(double x) { S.synth.chorus = x / 100; [me did:1]; }];
     [g add:note(@"100% plays them as the song asks (many songs ask for no chorus at all). Above 100% they are added to every note. The same as in OmniMIDI's settings, and heard about half a second after a change.") top:2];
+    g = [self group:@"Art notes" in:p]; [self pick:g :@"Leave out of the sound:" :@[ @"Nothing", @"Art notes", @"Art notes, strictly" ] :S.arts act:^(int x) { S.arts = x; [me did:1]; [me tab:2]; }];
+    { const int64_t n = [_on artsLeft]; [g add:note([@"Finds the notes that are there to be looked at: very many from one track, quieter than the music, or walls of neighbouring keys. They are still drawn, but no longer slow the sound down or drown the music. Where nothing else plays, they are heard." stringByAppendingString:n < 0 ? @"" : [NSString stringWithFormat:@" Left out of this song so far: %@.", ns(count(n))]]) top:4]; }
     g = [self group:@"Sending" in:p]; [self sw:g :@"Skip notes quieter than the velocity below" :&S.velFloor heard:1]; [self num:g :@"Velocity:" :&S.minVel :1 :127 :@"" heard:1]; [self sw:g :@"Collapse stacked notes" :&S.collapse heard:1];
+}
+/// The effects, each with its own switch.
+- (void)look:(Group *)g :(NSString *)s :(bool *)v { __weak PrefsPage *me = self; Check *c = [[Check alloc] initWith:s on:*v round:NO act:^(int x) { *v = x != 0; saveSettings(); [me did:0]; [me tab:10]; }]; c.enabled = !S.cpuDraw; [g add:c top:0]; }
+- (void)looks:(UIView *)p {
+    LookSettings &k = S.look; __weak PrefsPage *me = self; NSString *pc = @"%"; Group *g = [self group:@"Graphics effects" in:p];
+    [g add:note(S.cpuDraw ? @"The CPU draws the picture now, and the effects need the GPU: choose GPU for Graphics in the GPU / CPU tab." : @"Each effect gives the GPU more to do. If playback gets less smooth, turn some off or lower the anti-aliasing. Videos get the same effects.") top:4];
+    if (!S.cpuDraw && S.vidCpu) [g add:note(@"Videos are drawn by the CPU now (GPU / CPU tab): they get no effects.") top:2];
+    [self smooth:g deep:S.trail.on];
+    g = [self group:@"Bloom" in:p]; [self look:g :@"Bloom: bright notes glow" :&k.bloom];
+    if (k.bloom) { [self slide:g :@"Strength" :0 :200 :&k.bloomStrength :pc]; [self slide:g :@"Size" :0 :100 :&k.bloomSize :pc]; [self slide:g :@"Glows from" :0 :100 :&k.bloomFrom :pc]; [g add:note(@"Glows from: how bright something has to be. Lower makes more of the picture glow.") top:2]; }
+    g = [self group:@"Ray tracing (3D view)" in:p]; [self look:g :@"Ray tracing: a glossy floor, and light from the playing keys" :&k.rays];
+    if (!S.trail.on) { [g add:note(@"This one is only seen in the 3D view, which is off.") top:2]; [g add:[[Btn alloc] initWith:@"Turn on the 3D view" act:^{ S.trail.on = true; [me did:0]; [me tab:10]; }] top:6]; }
+    if (k.rays) { [self pick:g :@"Quality:" :@[ @"Low (4 rays, half size)", @"Medium (8 rays)", @"High (16 rays)" ] :k.quality act:^(int x) { S.look.quality = x; [me did:0]; }]; [self slide:g :@"Reflections" :0 :100 :&k.reflection :pc]; [self slide:g :@"Roughness" :0 :100 :&k.rough :pc]; [self slide:g :@"Light" :0 :200 :&k.light :pc]; }
+    [g add:note(@"Rays go from the floor to the notes above it and to the lit keys, and notes in between cast shadows. It works on any GPU, without special ray tracing hardware, and is the slowest effect here.") top:2];
+    g = [self group:@"More" in:p]; [self look:g :@"Notes fade into the distance (3D view)" :&k.fade]; if (k.fade) [self slide:g :@"Fade" :0 :100 :&k.fadeStrength :pc];
+    [self look:g :@"Darker corners (vignette)" :&k.corners]; if (k.corners) [self slide:g :@"Darkness" :0 :100 :&k.cornerStrength :pc];
+    [self look:g :@"Adjust the colours" :&k.colours]; if (k.colours) { [self slide:g :@"Brightness" :50 :150 :&k.brightness :pc]; [self slide:g :@"Contrast" :50 :150 :&k.contrast :pc]; [self slide:g :@"Saturation" :0 :200 :&k.saturation :pc]; }
+}
+/// What the graphics chip does, and what the processor.
+- (void)choose:(Group *)g :(BOOL)gpu act:(ToInt)f { for (int i = 0; i < 2; i++) [g add:[[Check alloc] initWith:i ? @"CPU" : @"GPU" on:gpu == (i == 0) round:YES act:^(int x) { f(i == 0); }] top:0]; }
+- (void)chips:(UIView *)p {
+    __weak PrefsPage *me = self; Group *g = [self group:@"Synth (the sound)" in:p];
+    [self choose:g :S.synth.gpu act:^(int x) {
+        PrefsPage *y = me; if (!y) return; const std::string why = x ? Gpu::probe() : ""; if (!why.empty()) { tell(@"The GPU can't make the sound here", [ns(why) stringByAppendingString:@"\n\nThe CPU goes on making it."]); [y tab:9]; return; }
+        S.synth.gpu = x != 0; saveSettings(); [y->_on heard:YES]; [y tab:9];
+    }];
+    if (S.synth.gpu && !Gpu::problem().empty()) [g add:note(ns(Gpu::problem() + " The CPU makes the sound for now.")) top:2]; else if (S.synth.gpu && Gpu::full) [g add:note(@"Your soundfont is larger than the GPU has room for: the CPU plays the notes that don't fit.") top:2];
+    [g add:note(@"Both sound the same. The GPU helps most with a great many notes at once, above all with sinc interpolation; ordinary songs can be faster on the CPU. The CPU always follows the notes.") top:2];
+    Btn *b = [[Btn alloc] initWith:_testing ? @"Measuring..." : @"Compare their speed" act:^{ [me compare]; }]; b.enabled = [_on song] && !_testing; [g add:b top:8]; if (_speeds || ![_on song]) [g add:note(_speeds ?: @"Open a song to compare them with it.") top:4];
+    g = [self group:@"Graphics (the picture)" in:p]; [self choose:g :!S.cpuDraw act:^(int x) { S.cpuDraw = !x; saveSettings(); [me did:0]; [me tab:9]; }];
+    [g add:note(@"Both draw the same picture. The GPU is much faster at high resolutions and with anti-aliasing; with the CPU, the GPU only puts the finished picture on the screen.") top:2];
+    g = [self group:@"Video rendering" in:p]; [self choose:g :!S.vidCpu act:^(int x) { S.vidCpu = !x; saveSettings(); [me tab:9]; }]; [g add:note(@"What draws the video's pictures. They are always encoded by the video chip: iPadOS has no other encoder for apps.") top:2];
+}
+- (void)compare {
+    std::shared_ptr<Song> song = [_on song]; if (!song || _testing) return;
+    _testing = YES; [_on pauseNow]; [self tab:9]; const SynthSettings s = S.forSynth(); const bool collapse = S.collapse; std::shared_ptr<FontList> f = Fonts::now; __weak PrefsPage *me = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        std::string t; try { t = compareSynth(song, s, f, collapse); } catch (const std::exception &) { t = "There is not enough memory to measure it."; }
+        NSLog(@"SYNTH %s", t.c_str()); dispatch_async(dispatch_get_main_queue(), ^{ PrefsPage *y = me; if (!y) return; y->_testing = NO; y->_speeds = ns(t); if (y->_now == 9) [y tab:9]; });
+    });
 }
 - (void)face:(UIView *)p {
     __weak PrefsPage *me = self; Group *g = [self group:@"Look" in:p]; [self pick:g :@"Light or dark theme:" :@[ @"Dark", @"Light" ] :S.lightTheme act:^(int x) { S.lightTheme = x == 1; me.theme = YES; }]; [g add:[[Check alloc] initWith:@"Liquid Glass" on:S.glass round:NO act:^(int x) { S.glass = x != 0; me.theme = YES; [Home.now restyle]; [me look]; [me tab:3]; }] top:4]; [g add:note(@"Glass bars, windows and buttons, with the notes falling behind them. Needs iPadOS 26 for the real one; before that it is blurred glass. The theme and the toolbar's glass change when Preferences is closed.") top:4];

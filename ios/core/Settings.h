@@ -4,18 +4,28 @@
 #include "Synth.h"
 #include "Trail.h"
 
+/// The Graphics page: what is done to the picture on its way to the screen. All off at first: each costs the graphics chip time.
+struct LookSettings {
+    bool bloom = false, rays = false, fade = false, corners = false, colours = false; int quality = 1;
+    double bloomStrength = 100, bloomSize = 50, bloomFrom = 35, reflection = 80, rough = 8, light = 100, fadeStrength = 40, cornerStrength = 50, brightness = 100, contrast = 100, saturation = 100;
+    bool after() const { return bloom || corners || colours; }       // (what is done with the whole picture)
+    bool any() const { return after() || rays || fade; }
+    template <class F> void each(F f) { f("bloom", bloom); f("rays", rays); f("fade", fade); f("corners", corners); f("colours", colours); f("quality", quality); f("bloomStrength", bloomStrength); f("bloomSize", bloomSize); f("bloomFrom", bloomFrom); f("reflection", reflection); f("rough", rough); f("light", light);
+        f("fadeStrength", fadeStrength); f("cornerStrength", cornerStrength); f("brightness", brightness); f("contrast", contrast); f("saturation", saturation); }
+};
 struct Settings {
-    ViewSettings view; TrailSettings trail; GraphSettings graphs; SynthSettings synth;
+    ViewSettings view; TrailSettings trail; GraphSettings graphs; SynthSettings synth; LookSettings look;
     int stats = 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7, statCorner = 0, statPx = 12; bool statBack = true, statShadow = true;
     bool prerender = true, degrade = true, collapse = false, velFloor = false; int ahead = 10, minVel = 20;
     bool glass = true, lightTheme = false, keepToolbar = false, startPaused = false; double skipSecs = 5;
     int ssPfa = 2, ssTrail = 2; enum { SCREEN, LIMIT, UNLIMITED, FPS_MOST = 1000 }; int fpsMode = SCREEN, fpsLimit = 60, paging = 0;
     double volume = 1; bool mute = false; bool sinc = false, preload = false, autoLoad = true; int sincPoints = 8; double knob = 1;
-    int vidW = 1920, vidH = 1080, vidFps = 60, vidRate = 30, vidSsaa = 0; bool vidHevc = false, vidStats = true, memClose = false;      // (vidRate: megabits a second; vidSsaa 0: as on the screen)
+    int vidW = 1920, vidH = 1080, vidFps = 60, vidRate = 30, vidSsaa = 0, arts = 1; bool vidHevc = false, vidStats = true, memClose = false;
+    bool cpuDraw = false, vidCpu = false;       // (the processor draws the picture, and the videos' ones; for the synth: synth.gpu)      // (vidRate: megabits a second; vidSsaa 0: as on the screen)
     Settings();
     template <class F> void own(F f) {
-        f("stats", stats); f("statCorner", statCorner); f("statPx", statPx); f("statBack", statBack); f("statShadow", statShadow); f("prerender", prerender); f("degrade", degrade); f("collapse", collapse); f("velFloor", velFloor); f("ahead", ahead); f("minVel", minVel);
-        f("light", lightTheme); f("glass", glass); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);
+        f("stats", stats); f("statCorner", statCorner); f("statPx", statPx); f("statBack", statBack); f("statShadow", statShadow); f("prerender", prerender); f("degrade", degrade); f("collapse", collapse); f("velFloor", velFloor); f("ahead", ahead); f("minVel", minVel); f("arts", arts);
+        f("light", lightTheme); f("glass", glass); f("cpuDraw", cpuDraw); f("vidCpu", vidCpu); f("gpuSynth", synth.gpu); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);
         f("paging", paging); f("autoLoad", autoLoad); f("sinc", sinc); f("preload", preload); f("sincPoints", sincPoints); f("knob", knob); f("vidW", vidW); f("vidH", vidH); f("vidFps", vidFps); f("vidRate", vidRate); f("vidSsaa", vidSsaa); f("vidHevc", vidHevc); f("vidStats", vidStats); f("memClose", memClose);
         SynthSettings &s = synth; f("rate", s.rate); f("voices", s.voices); f("threads", s.threads); f("maxCpu", s.maxCpu); f("nps", s.nps); f("effects", s.effects); f("mono", s.mono); f("noFade", s.noFade); f("rampIn", s.rampIn); f("linAttMod", s.linAttMod); f("linDecVol", s.linDecVol);
         f("noGenLimits", s.noGenLimits); f("oldestOff", s.oldestOff); f("limit88", s.limit88); f("keepMode", s.keepMode); f("fullVelocity", s.fullVelocity); f("ignoreAll", s.ignoreAll); f("ignoreNotes", s.ignoreNotes); f("ignoreLo", s.ignoreLo); f("ignoreHi", s.ignoreHi);

@@ -101,7 +101,7 @@ static std::string keyText(int k) { static const char *const N[] = { "C", "C#", 
 
 - (void)browse:(int)w { [self browse:w folder:false]; }
 - (void)browse:(int)w folder:(bool)folder {
-    _want = w; _folder = folder; UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[ folder ? @"public.folder" : @"public.data" ] inMode:UIDocumentPickerModeOpen]; p.delegate = self; if (@available(iOS 11.0, *)) p.allowsMultipleSelection = !folder && (w == FILES || w == WAVS); [front() presentViewController:p animated:YES completion:nil];
+    _want = w; _folder = folder; [front() presentViewController:filePicker(folder ? @"public.folder" : @"public.data", !folder && (w == FILES || w == WAVS), self) animated:YES completion:nil];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)u { [self got:u]; }
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentAtURL:(NSURL *)u { if (@available(iOS 11.0, *)) return; [self got:@[ u ]]; }

@@ -9,6 +9,7 @@
 #import "Fonts.h"
 #import "Output.h"
 #import "Home.h"
+#include <unistd.h>
 #include "../core/Pace.h"
 
 void saveSettings(void) { [NSUserDefaults.standardUserDefaults setObject:ns(S.save()) forKey:@"settings"]; }
@@ -19,7 +20,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 
 @implementation Picture {
     EAGLContext *_gl; GLuint _frame, _color, _depth; GLint _w, _h; CADisplayLink *_link; std::unique_ptr<Painter> _painter; std::shared_ptr<Song> _song; std::unique_ptr<Scene> _scene; std::unique_ptr<Trail> _trail; std::function<int64_t()> _clock; Act _after;
-    BOOL _running, _dirty, _away, _sized, _measure; double _began; int _frames; double _since; Pace _pace; int _ease, _slow, _good; int64_t _was;
+    BOOL _running, _dirty, _away, _sized, _measure; double _spent, _spentAt; double _began; int _frames; double _since; Pace _pace; int _ease, _slow, _good; int64_t _was;
 }
 + (Class)layerClass { return CAEAGLLayer.class; }
 - (instancetype)initWithFrame:(CGRect)f {
@@ -74,7 +75,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
     for (double cost = 0; n > 1; n--) { const double a = CACurrentMediaTime(); if (a + cost * 2 > end) break; [self unseen:_song && _clock ? _clock() : 0]; cost = MAX(cost, CACurrentMediaTime() - a); _frames++; }
     [self draw];
 }
-- (void)unseen:(int64_t)t { if (!_sized || _away) return; [EAGLContext setCurrentContext:_gl]; try { _painter->unseen(_w, _h, _scene.get(), _trail.get(), _song.get(), t, (float)_scale, S, [self smooth]); } catch (const std::bad_alloc &) { } }
+- (void)unseen:(int64_t)t { if (!_sized || _away) return; _painter->soft = S.cpuDraw; [EAGLContext setCurrentContext:_gl]; try { _painter->unseen(_w, _h, _scene.get(), _trail.get(), _song.get(), t, (float)_scale, S, [self smooth]); } catch (const std::bad_alloc &) { } }
 - (void)warm {
     if (!_song || !_song->notes) return;
     const int64_t span = (int64_t)(3e6 * S.view.noteSpeed), all = MAX((int64_t)1, _song->totalUs); const int parts = 6;
@@ -90,9 +91,10 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 - (void)draw {
     if (!_sized || _away) return;
     _dirty = NO; [EAGLContext setCurrentContext:_gl]; const int64_t t = _song && _clock ? _clock() : 0;
-    const bool ask = _measure; if (ask) glFinish();        // (twice a second: how long the graphics chip is at one picture after it was handed over)
+    const bool ask = _measure; if (ask) glFinish();        // (twice a second: how long the graphics chip is at one picture, from the first thing it is given on; and what it does for the synth)
+    _painter->soft = S.cpuDraw;
     try { _painter->frame(_frame, _w, _h, _scene.get(), _trail.get(), _song.get(), t, (float)_scale, S, [self smooth]); } catch (const std::bad_alloc &) { /* (no memory for this one) */ }
-    if (ask) { _measure = NO; const double b = CACurrentMediaTime(); glFinish(); _gpu += (MIN(100, (CACurrentMediaTime() - b) * 100 * _fps) - _gpu) * (_gpu == 0 ? 1 : 0.4); }
+    if (ask) { _measure = NO; glFinish(); const double b = seconds(), done = Gpu::spent, sound = _spentAt == 0 ? 0 : (done - _spent) * 100 / (b - _spentAt); _spent = done; _spentAt = b; _gpu += (MIN(100, (b - _painter->began) * 100 * _fps + sound) - _gpu) * (_gpu == 0 ? 1 : 0.4); }
     glBindFramebuffer(GL_FRAMEBUFFER, _frame); const GLenum gone[] = { GL_DEPTH_ATTACHMENT }; glDiscardFramebufferEXT(GL_FRAMEBUFFER, 1, gone); glBindRenderbuffer(GL_RENDERBUFFER, _color); [_gl presentRenderbuffer:GL_RENDERBUFFER];
     _frames++; const double now = CACurrentMediaTime(); if (_since == 0) { _since = now; _frames = 0; } else if (now - _since > 0.5) { _fps = _frames / (now - _since); _frames = 0; _since = now; if (_running) [self judge]; _measure = _running && (S.stats >> 13 & 1); }
     if (_after) _after();
@@ -247,7 +249,7 @@ void loadPhoto(Painter &p) {
 - (void)shown {
     [_picture redraw]; _plots.hidden = !(S.graphs.on && _song); [self placePlots]; _box.hidden = !_song || !S.stats; if (_box.hidden) return;
     const int64_t t = _player ? _player->time() : 0; Stats::values(_stat, *_song, t, _picture.fps);
-    if (_player) { _stat[9] = decimal(_player->bufferedSecs(), 1) + "/" + decimal(_player->ringSecs(), 0) + " s"; _stat[10] = std::to_string((int)lround(_player->degradedShare() * 100)) + "%"; _stat[11] = count(_player->voices()); _stat[12] = decimal(_player->load() * 100, 1) + "%"; _stat[13] = std::to_string((int)lround(_player->paused() ? 0 : _picture.gpu)) + "%"; }
+    if (_player) { _stat[9] = decimal(_player->bufferedSecs(), 1) + "/" + decimal(_player->ringSecs(), 0) + " s"; _stat[10] = std::to_string((int)lround(_player->degradedShare() * 100)) + "%"; _stat[11] = count(_player->voices()); _stat[12] = decimal(_player->load() * 100, 1) + (_player->onGpu() ? "% (GPU)" : "%"); _stat[13] = std::to_string((int)lround(_player->paused() ? 0 : _picture.gpu)) + "%"; }
     const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); CGFloat most = 0; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) most = MAX(most, textWidth(@(Stats::LABELS[i]), f) + textWidth(ns(_stat[i]), f) + 12 * k);
     const CGRect p = _picture.frame; const CGFloat w = MAX(156 * k, most + 12 * k), h = Stats::high(S, 1), keys = S.view.keyboard && !S.trail.on ? p.size.height * 0.26 : 0;
     _box.frame = CGRectMake(S.statCorner & 1 ? p.origin.x : CGRectGetMaxX(p) - w, S.statCorner & 2 ? CGRectGetMaxY(p) - keys - h : p.origin.y + _over, w, h); [_box setNeedsDisplay];
@@ -286,9 +288,11 @@ void loadPhoto(Painter &p) {
 - (void)interrupted:(NSNotification *)n { if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan) dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; }); }
 - (void)route:(NSNotification *)n { if ([n.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; }); }      // (headphones pulled out)
 - (void)lost { dispatch_async(dispatch_get_main_queue(), ^{ [self setPaused:YES]; [self heard:YES]; }); }
-- (void)away:(BOOL)away { if (away) { if (_start) { _start = NO; [self showLoading:nil]; } [self setPaused:YES]; saveSettings(); } [_picture away:away]; videoAway(away); }
+- (void)away:(BOOL)away { Gpu::rest = away; if (away) { if (_start) { _start = NO; [self showLoading:nil]; } [self setPaused:YES]; saveSettings(); } [_picture away:away]; videoAway(away); }
 - (int)screenRate { return [_picture screenRate]; }
+- (int64_t)artsLeft { return _player ? _player->arts.left.load() : -1; }
 - (int64_t)paged { return _song ? _song->paged() : -1; }
+- (std::shared_ptr<Song>)song { return _song; }
 - (void)pauseNow { if (_start) { _start = NO; [self showLoading:nil]; } [self setPaused:YES]; }
 - (void)test {
     if (_tryPlayer) return;
@@ -315,7 +319,7 @@ void loadPhoto(Painter &p) {
     [self buttons]; [self shown]; [self tick]; if (!paused) { _start = YES; _waitFrom = CACurrentMediaTime(); if (_loadPic) _loadPic.status = @"Getting ready to play..."; else [self showLoading:@"Getting ready to play..."]; }
     if (!Fonts::loading && !Fonts::now->playable()) tell(@"No SoundFont loaded", @"The song will be silent. Add an .sf2 or .sf2v2 file in OmniMIDI > Lists editor.");
 }
-- (void)limits { if (!_player) return; const int least = S.velFloor ? S.minVel : 0; const bool other = _player->minVelocity != least || _player->collapse != S.collapse; _player->minVelocity = least; _player->collapse = S.collapse; _player->degradeOn = S.prerender && S.degrade; _player->maxCpu = S.prerender ? 0 : S.synth.maxCpu; if (other) _player->refresh(); }
+- (void)limits { if (!_player) return; const int least = S.velFloor ? S.minVel : 0; const bool other = _player->minVelocity != least || _player->collapse != S.collapse || _player->arts.how != S.arts; _player->minVelocity = least; _player->arts.how = S.arts; _player->collapse = S.collapse; _player->degradeOn = S.prerender && S.degrade; _player->maxCpu = S.prerender ? 0 : S.synth.maxCpu; if (other) _player->refresh(); }
 - (void)seen { _deep.lit = S.trail.on; _solid.lit = S.trail.on && S.trail.box; _graphs.lit = S.graphs.on; [self.view setNeedsLayout]; [self shown]; }
 - (void)heard:(BOOL)restart { if (!_player) return; [self limits]; if (!restart) { _player->change(S.forSynth()); return; } const int64_t t = _player->time(); const BOOL p = _player->paused(); if (!p) [self setPaused:YES]; [self make:t has:YES paused:p]; }
 
@@ -338,8 +342,7 @@ void loadPhoto(Painter &p) {
 // ------------------------------------------------------------------ songs
 
 - (void)pick:(BOOL)fonts {
-    _forFonts = fonts; UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[ @"public.data" ] inMode:UIDocumentPickerModeOpen]; p.delegate = self; if (@available(iOS 11.0, *)) p.allowsMultipleSelection = fonts;
-    [front() presentViewController:p animated:YES completion:nil];
+    _forFonts = fonts; [front() presentViewController:filePicker(@"public.data", fonts, self) animated:YES completion:nil];
 }
 - (void)addFonts { [self pick:YES]; }
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)u { [self got:u]; }
@@ -348,7 +351,7 @@ void loadPhoto(Painter &p) {
 - (void)import:(NSArray<NSURL *> *)all {
     [self showLoading:@"Adding SoundFonts..."]; const int id = ++_load;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSMutableString *bad = [NSMutableString new]; for (NSURL *u in all) { if (self->_load != id) break; NSString *e = Fonts::import(u); if (e) [bad appendFormat:@"%@: %@\n", u.lastPathComponent, e]; }
+        NSMutableString *bad = [NSMutableString new]; for (NSURL *u in all) { if (self->_load != id) break; NSString *e = Fonts::import(u); dropCopy(u); if (e) [bad appendFormat:@"%@: %@\n", u.lastPathComponent, e]; }
         dispatch_async(dispatch_get_main_queue(), ^{ if (self->_load == id) [self showLoading:nil]; Fonts::reload(); if (bad.length) tell(@"Not added", bad); });
     });
 }
@@ -368,7 +371,10 @@ void loadPhoto(Painter &p) {
             t.choose = [=](const std::vector<std::string> &names) { return [on which:names of:name stop:stop]; };
             try { got = Song::load(f.fileSystemRepresentation, NSTemporaryDirectory().fileSystemRepresentation, t); } catch (const Cancelled &) { cut = YES; } catch (const Fail &x) { why = ns(x.what()); } catch (const std::bad_alloc &) { why = @"There is not enough free memory to open this song. Close other apps and try again."; } catch (const std::exception &) { why = @"This MIDI file could not be read."; }
         }];
-        if (open) [u stopAccessingSecurityScopedResource];
+        const bool can = access(u.fileSystemRepresentation, R_OK) == 0; if (open) [u stopAccessingSecurityScopedResource];
+        // (what is played is read from the file that is open now)
+        dropCopy(u);
+        if (!got && !cut && !filesByCopy && !can) { filesByCopy = YES; why = @"iPadOS doesn't let MIDI Suite read this file where it is. Choose it once more: this time MIDI Suite will ask for a copy of it."; }
         if (!got && !why && !cut) why = e.localizedDescription ?: @"The file could not be read.";
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_load != id) return;
@@ -421,6 +427,7 @@ void loadPhoto(Painter &p) {
         case 109: S.volume = MIN(1, S.volume + 0.1); [self volume]; break; case 110: S.volume = MAX(0, S.volume - 0.1); [self volume]; break; case 111: S.mute = !S.mute; [self volume]; break;
         case 200: S.keepToolbar = !S.keepToolbar; [self.view setNeedsLayout]; break; case 201: S.view.keyboard = !S.view.keyboard; [self seen]; break; case 202: [self full:YES]; break;
         case 203: S.trail.on = !S.trail.on; [self seen]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break;
+        case 309: [self prefs:9]; break; case 909: S.synth.gpu = true; [self heard:YES]; [self prefs:9]; [_prefs compare]; break; case 910: S.cpuDraw = true; [self seen]; break; case 911: S.cpuDraw = false; S.trail.on = S.look.bloom = S.look.rays = true; [self seen]; break; case 912: [self prefs:10]; break;       // (909 to 912: for the test run)
         case 300: [self prefs:0]; break; case 301: [Home.now show:2 page:0]; break; case 302: [Home.now show:2 page:1]; break; case 400: [self about]; break;
         default: break;
     }

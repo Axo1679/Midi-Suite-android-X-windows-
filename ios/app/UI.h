@@ -76,4 +76,9 @@ UILabel *note(NSString *s);
 UIViewController *front(void);
 /// A list of choices beside a view; -1: none was made.
 void choose(UIView *at, NSString *title, NSArray<NSString *> *items, ToInt a);
+/// Choosing files of some kind; more: several at once. They are read where they are; but inside another app that runs this one (LiveContainer), or once that was not allowed (filesByCopy), iOS only lets us have copies.
+UIDocumentPickerViewController *filePicker(NSString *type, BOOL more, id<UIDocumentPickerDelegate> to);
+extern BOOL filesByCopy;
+/// Deletes a file if it is such a copy.
+void dropCopy(NSURL *u);
 void tell(NSString *title, NSString *message);

@@ -9,6 +9,10 @@ static inline __attribute__((always_inline)) kf4 kload(const float *p) { kf4 v; 
 static inline __attribute__((always_inline)) void kstore(float *p, kf4 v) { __builtin_memcpy(p, &v, 16); }
 static inline __attribute__((always_inline)) kf4 kall(float x) { kf4 v = { x, x, x, x }; return v; }
 
+/// Four rows of four, turned.
+#define KTURN(a, b, c, d) { const kf4 t0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), t1 = __builtin_shufflevector(c, d, 0, 4, 1, 5), t2 = __builtin_shufflevector(a, b, 2, 6, 3, 7), t3 = __builtin_shufflevector(c, d, 2, 6, 3, 7); \
+    a = __builtin_shufflevector(t0, t1, 0, 1, 4, 5); b = __builtin_shufflevector(t0, t1, 2, 3, 6, 7); c = __builtin_shufflevector(t2, t3, 0, 1, 4, 5); d = __builtin_shufflevector(t2, t3, 2, 3, 6, 7); }
+
 typedef struct {
     const int16_t *data; int64_t frames, pos, inc, end, loopStart, loopEnd;     // (positions in 32.32 fixed point; frames: the sample's length)
     int32_t looping, from, filter, to;      // from: where in the 64 it begins; to: set to where it ended (64: it goes on)
@@ -53,12 +57,22 @@ static void kfilter(KVoice **q, float **o, int n) {
 #define KGET(x) for (int i = 0; i < 4; i++) x[i] = i < n ? q[i]->x : 0;
     KGET(b0) KGET(b1) KGET(a1) KGET(a2) KGET(z1) KGET(z2)
     for (int i = 0; i < 4; i++) { in[i] = i < n ? o[i] : ZERO; out[i] = i < n ? o[i] : spare; }
-    for (int i = 0; i < KB; i++) {
-        const kf4 x = { in[0][i], in[1][i], in[2][i], in[3][i] }, y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b0 * x - a2 * y; out[0][i] = y[0]; out[1][i] = y[1]; out[2][i] = y[2]; out[3][i] = y[3];
+    for (int i = 0; i < KB; i += 4) {       // (four frames of each, turned to the four voices of each frame)
+        kf4 x[4] = { kload(in[0] + i), kload(in[1] + i), kload(in[2] + i), kload(in[3] + i) }; KTURN(x[0], x[1], x[2], x[3])
+#define KSTEP(k) { const kf4 v = x[k], y = b0 * v + z1; z1 = b1 * v - a1 * y + z2; z2 = b0 * v - a2 * y; x[k] = y; }
+        KSTEP(0) KSTEP(1) KSTEP(2) KSTEP(3) KTURN(x[0], x[1], x[2], x[3]) kstore(out[0] + i, x[0]); kstore(out[1] + i, x[1]); kstore(out[2] + i, x[2]); kstore(out[3] + i, x[3]);
     }
     for (int i = 0; i < n; i++) { const float a = z1[i], b = z2[i]; q[i]->z1 = a < 1e-15f && a > -1e-15f ? 0 : a; q[i]->z2 = b < 1e-15f && b > -1e-15f ? 0 : b; }
 }
-static inline __attribute__((always_inline)) void kadd(float *to, const float *x, float g, float d) { kf4 v = { g, g + d, g + 2 * d, g + 3 * d }; const kf4 s = kall(4 * d); for (int i = 0; i < KB; i += 4, v += s) kstore(to + i, kload(to + i) + kload(x + i) * v); }
+/// Adds 64 frames of n voices, each with a gain and its step a frame, one after another.
+static void kadd(float *to, float *const *x, const float *g, const float *d, int n) {
+    int k = 0;
+    for (; k + 4 <= n; k += 4) {
+        kf4 v[4], s[4]; for (int j = 0; j < 4; j++) { const float a = g[k + j], b = d[k + j]; v[j] = (kf4){ a, a + b, a + 2 * b, a + 3 * b }; s[j] = kall(4 * b); } const float *x0 = x[k], *x1 = x[k + 1], *x2 = x[k + 2], *x3 = x[k + 3];
+        for (int i = 0; i < KB; i += 4) { kf4 t = kload(to + i); t = t + kload(x0 + i) * v[0]; t = t + kload(x1 + i) * v[1]; t = t + kload(x2 + i) * v[2]; t = t + kload(x3 + i) * v[3]; kstore(to + i, t); for (int j = 0; j < 4; j++) v[j] += s[j]; }
+    }
+    for (; k < n; k++) { const float a = g[k], b = d[k]; kf4 v = { a, a + b, a + 2 * b, a + 3 * b }; const kf4 s = kall(4 * b); for (int i = 0; i < KB; i += 4, v += s) kstore(to + i, kload(to + i) + kload(x[k] + i) * v); }
+}
 /// Adds 64 frames of all the voices to left, right, and what goes to the reverb and the chorus. sinc: 257 rows of points weights.
 static void kvoices(KVoice *q, int count, float *l, float *r, float *rv, float *cv, const float *sinc, int points) {
     enum { MANY = 16 }; float o[MANY][KB] __attribute__((aligned(16)));
@@ -66,10 +80,10 @@ static void kvoices(KVoice *q, int count, float *l, float *r, float *rv, float *
         const int n = count - at < MANY ? count - at : MANY; KVoice *f[4]; float *x[4]; int k = 0;
         for (int i = 0; i < n; i++) { kfetch(&q[at + i], o[i], sinc, points); if (q[at + i].filter) { f[k] = &q[at + i]; x[k++] = o[i]; if (k == 4) { kfilter(f, x, 4); k = 0; } } }
         if (k) kfilter(f, x, k);
-        for (int i = 0; i < n; i++) {
-            const KVoice *v = &q[at + i]; float *y = o[i]; for (int j = v->to; j < KB; j++) y[j] = 0;       // (no ringing on past its end)
-            kadd(l, y, v->l, v->dl); kadd(r, y, v->r, v->dr); if (v->v != 0 || v->dv != 0) kadd(rv, y, v->v, v->dv); if (v->c != 0 || v->dc != 0) kadd(cv, y, v->c, v->dc);
-        }
+        for (int i = 0; i < n; i++) for (int j = q[at + i].to; j < KB; j++) o[i][j] = 0;       // (no ringing on past its end)
+        float *y[MANY], g[MANY], d[MANY]; int m;
+#define KMIX(to, gain, step) m = 0; for (int i = 0; i < n; i++) if (q[at + i].gain != 0 || q[at + i].step != 0) { y[m] = o[i]; g[m] = q[at + i].gain; d[m++] = q[at + i].step; } kadd(to, y, g, d, m);
+        KMIX(l, l, dl) KMIX(r, r, dr) KMIX(rv, v, dv) KMIX(cv, c, dc)
     }
 }
 #endif

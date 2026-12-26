@@ -1,6 +1,6 @@
 // The software synthesizer: the port of the Android app's synth package. Takes MIDI messages at frame offsets, gives stereo float audio.
 #pragma once
-#include "Bank.h"
+#include "Gpu.h"
 
 struct SynthSettings {
     int rate = 48000, voices = 1000, threads = 2;
@@ -9,13 +9,14 @@ struct SynthSettings {
     bool ignoreNotes = false; int ignoreLo = 1, ignoreHi = 1; bool overrideLength = false; double length = 5; bool delayOff = false; double offDelay = 5;
     int transpose = 0; double cents = 0, volume = 1, reverb = 1, chorus = 1; bool limiter = true; int maxCpu = 75;
     int nps = 20000;        // notes a second each thread takes: the quieter a note, the sooner it is left out (0: no limit)
+    bool gpu = false;       // the graphics chip makes the voices' sound (from the next start on)
     float moreReverb = 0, moreChorus = 0;       // what every voice sends to the effects besides what the song and the soundfont ask for: from above 100% on
     SynthSettings &ready() { moreReverb = reverb > 1 ? (float)(0.05 * (reverb - 1) / reverb) : 0; moreChorus = chorus > 1 ? (float)(0.2 * (chorus - 1) / chorus) : 0; return *this; }
     bool same(const SynthSettings &o) const { return all() == o.all(); }
 private:
     std::vector<double> all() const {
         return { (double)rate, (double)voices, (double)threads, (double)points, (double)effects, (double)mono, (double)noFade, (double)rampIn, (double)linAttMod, (double)linDecVol, (double)noGenLimits, (double)oldestOff, (double)limit88, (double)keepMode, (double)fullVelocity, (double)ignoreAll,
-            (double)ignoreNotes, (double)ignoreLo, (double)ignoreHi, (double)overrideLength, length, (double)delayOff, offDelay, (double)transpose, cents, volume, reverb, chorus, (double)limiter, (double)maxCpu, (double)nps };
+            (double)ignoreNotes, (double)ignoreLo, (double)ignoreHi, (double)overrideLength, length, (double)delayOff, offDelay, (double)transpose, cents, volume, reverb, chorus, (double)limiter, (double)maxCpu, (double)nps, (double)gpu };
     }
 };
 struct SynthPart; class Effects;
@@ -36,8 +37,10 @@ public:
     int voices() const { return sounding; }
     double load() const { return load_; }
     const int rate;
+    /// Whether the graphics chip makes the sound.
+    bool onGpu() const { return gpu && !gpu->broken; }
 private:
-    std::vector<std::unique_ptr<SynthPart>> parts; std::unique_ptr<Crew> crew; std::unique_ptr<Effects> fx;
+    std::vector<std::unique_ptr<SynthPart>> parts; std::unique_ptr<Crew> crew; std::unique_ptr<Effects> fx; std::unique_ptr<Gpu> gpu;
     SynthSettings set, next; std::mutex m; std::atomic<bool> changed{false}; std::shared_ptr<FontList> newFonts; void take();
     /// The notes a part took in the last second, by millisecond.
     struct Taken { int ms[1000] = {}; int all = 0; int64_t at = -1; };

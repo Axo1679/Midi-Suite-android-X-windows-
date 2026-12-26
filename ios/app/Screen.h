@@ -44,14 +44,19 @@
 /// Plays a chord with the synthesizer as it is set.
 - (void)test;
 - (void)pauseNow;
+- (std::shared_ptr<Song>)song;
 /// Bytes of the open song in the page file; -1 without a song.
 - (int64_t)paged;
+/// How many art notes were left out of the open song's sound; -1: none is open.
+- (int64_t)artsLeft;
 @end
 
 @interface PrefsPage : UIView
 /// omni: OmniMIDI's two pages (7 its lists, 8 its settings) instead of the Player's.
 - (instancetype)initWith:(Screen *)s omni:(BOOL)omni;
 - (void)tab:(int)n;
+/// Measures how fast the processor and the graphics chip make the open song's sound.
+- (void)compare;
 @property(nonatomic, readonly) int now;
 /// Takes on the look that is set now.
 - (void)look;
