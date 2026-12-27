@@ -42,10 +42,23 @@ public:
     Mapped(const Mapped &) = delete;
     const u8 *data; int64_t size;
 };
+/// The same, but a large file only a part at a time, as it is asked for: an app has only so much address space, on newer iPadOS versions very little.
+class Pieces {
+public:
+    explicit Pieces(const std::string &path) : f(path), size(f.size) {}
+    ~Pieces();
+    /// n bytes from at on, there for as long as this lives; null: they can't be had.
+    const u8 *at(int64_t at, int64_t n);
+    const File f; const int64_t size;
+    /// Files up to this size are mapped at once.
+    static int64_t whole;
+private:
+    std::mutex m; std::vector<std::pair<void *, size_t>> maps;
+};
 std::string lower(std::string s);
 std::string baseName(const std::string &path);
 
-/// Threads that share out work; the caller takes part.
+/// Threads that share out work; the caller takes part. What goes wrong in one of them is thrown where run was called.
 class Crew {
 public:
     /// calm: for work that may wait, behind the picture.
@@ -57,8 +70,8 @@ public:
     static std::function<void(bool calm)> begin;
 private:
     void work();
-    std::vector<std::thread> threads; std::mutex m; std::condition_variable go, done;
-    const std::function<void(int)> *job = nullptr; int parts = 0, busy = 0; std::atomic<int> next{0}; uint64_t round = 0; bool quit = false;
+    std::vector<std::thread> threads; std::mutex m, one; std::condition_variable go, done;
+    const std::function<void(int)> *job = nullptr; int parts = 0, busy = 0; std::atomic<int> next{0}; uint64_t round = 0; bool quit = false; std::exception_ptr bad; void go_on(const std::function<void(int)> &j, int n);
 };
 /// 1.5 GB
 std::string sizeText(int64_t bytes);

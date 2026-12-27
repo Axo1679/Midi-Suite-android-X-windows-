@@ -1,5 +1,5 @@
-// A loaded SF2 or SF2v2: the port of the Android app's synth/SoundBank.java and the readers it uses. The file stays mapped;
-// 16-bit audio is played straight from it, other depths are turned into 16 bits when a note first needs them.
+// A loaded SF2 or SF2v2: the port of the Android app's synth/SoundBank.java and the readers it uses. The file stays open;
+// 16-bit audio is played straight from it, mapped into memory, other depths are turned into 16 bits when a note first needs them.
 #pragma once
 #include "Base.h"
 
@@ -16,7 +16,7 @@ class SoundBank {
 public:
     struct Sample {
         std::string name; int64_t offset = 0, frames = 0, loopStart = 0, loopEnd = 0, rate = 44100, playAt = -1; int pitch = 60, correction = 0, format = 1, bits = 16;
-        std::shared_ptr<std::vector<int16_t>> data; std::atomic<bool> failed{false}; std::atomic<int64_t> used{0};
+        std::shared_ptr<std::vector<int16_t>> data; std::atomic<bool> failed{false}; std::atomic<int64_t> used{0}; std::atomic<const u8 *> where{nullptr};      // (where: its 16-bit audio in the file, once it is mapped)
     };
     struct Region { int loKey, hiKey, loVel, hiVel; int gen[GENS]; std::vector<Mod> mods; Sample *sample; };
     struct Preset {
@@ -41,7 +41,7 @@ private:
     void readSf2(); void readV2(); bool evict(const Sample *keep);
     int apply(const std::vector<Zone> &z, const std::vector<GenValue> &g, int64_t zone, int link, int *into);
     void applyMods(const std::vector<Zone> &z, const std::vector<Mod> &m, int64_t zone, std::vector<Mod> &into);
-    Mapped file; bool v2 = false; int64_t dataStart = 0; int64_t loaded = 0;
+    Pieces file; bool v2 = false; int64_t dataStart = 0; int64_t loaded = 0;
     std::vector<Zone> pzones, izones; std::vector<GenValue> pgens, igens; std::vector<Mod> pmods, imods; std::vector<Inst> insts; std::vector<std::unique_ptr<Sample>> samples;
     std::map<int64_t, Preset *> byNumber; std::mutex building;
 };

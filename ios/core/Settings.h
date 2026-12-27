@@ -3,15 +3,31 @@
 #include "Graphs.h"
 #include "Synth.h"
 #include "Trail.h"
+#include "Sparks.h"
 
 /// The Graphics page: what is done to the picture on its way to the screen. All off at first: each costs the graphics chip time.
-struct LookSettings {
-    bool bloom = false, rays = false, fade = false, corners = false, colours = false; int quality = 1;
+struct LookSettings : SparkSettings {
+    bool bloom = false, rays = false, fade = false, corners = false, colours = false, gloss = false; int quality = 1; double glossStrength = 60;
     double bloomStrength = 100, bloomSize = 50, bloomFrom = 35, reflection = 80, rough = 8, light = 100, fadeStrength = 40, cornerStrength = 50, brightness = 100, contrast = 100, saturation = 100;
     bool after() const { return bloom || corners || colours; }       // (what is done with the whole picture)
-    bool any() const { return after() || rays || fade; }
+    bool any() const { return after() || rays || fade || keys || sparks; }
+    float shine() const { return gloss ? (float)glossStrength / 100 : 0; }
+    /// Ready-made choices, from none to all. (Colours and the fading stay as they are)
+    static const int PRESETS = 5; static const char *presetName(int i) { static const char *const N[PRESETS] = { "Off (as the originals)", "Low", "Medium", "High", "Ultra" }; return N[i]; }
+    void preset(int i) {
+        const LookSettings n; gloss = keys = i >= 1; bloom = sparks = i >= 2; rays = corners = i >= 3; quality = i >= 4 ? 2 : n.quality; cornerStrength = 35; sparkAmount = i >= 4 ? 150 : n.sparkAmount;
+        glossStrength = 45; keyLight = n.keyLight; sparkSize = n.sparkSize; bloomStrength = 60; bloomSize = n.bloomSize; bloomFrom = 50; reflection = n.reflection; rough = n.rough; light = n.light;
+    }
+    /// Which one of them this is; -1: none. What is off counts only as off.
+    int preset() const {
+        for (int i = 0; i < PRESETS; i++) {
+            LookSettings n; n.preset(i); if (gloss != n.gloss || keys != n.keys || bloom != n.bloom || sparks != n.sparks || rays != n.rays || corners != n.corners) continue;
+            if ((!gloss || glossStrength == n.glossStrength) && (!keys || keyLight == n.keyLight) && (!sparks || (sparkAmount == n.sparkAmount && sparkSize == n.sparkSize)) && (!corners || cornerStrength == n.cornerStrength) && (!bloom || (bloomStrength == n.bloomStrength && bloomSize == n.bloomSize && bloomFrom == n.bloomFrom)) && (!rays || (quality == n.quality && reflection == n.reflection && rough == n.rough && light == n.light))) return i;
+        }
+        return -1;
+    }
     template <class F> void each(F f) { f("bloom", bloom); f("rays", rays); f("fade", fade); f("corners", corners); f("colours", colours); f("quality", quality); f("bloomStrength", bloomStrength); f("bloomSize", bloomSize); f("bloomFrom", bloomFrom); f("reflection", reflection); f("rough", rough); f("light", light);
-        f("fadeStrength", fadeStrength); f("cornerStrength", cornerStrength); f("brightness", brightness); f("contrast", contrast); f("saturation", saturation); }
+        f("fadeStrength", fadeStrength); f("cornerStrength", cornerStrength); f("brightness", brightness); f("contrast", contrast); f("saturation", saturation); f("gloss", gloss); f("keys", keys); f("sparks", sparks); f("glossStrength", glossStrength); f("keyLight", keyLight); f("sparkAmount", sparkAmount); f("sparkSize", sparkSize); }
 };
 struct Settings {
     ViewSettings view; TrailSettings trail; GraphSettings graphs; SynthSettings synth; LookSettings look;

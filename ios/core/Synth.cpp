@@ -50,7 +50,7 @@ const int64_t NEVER = INT64_MAX;
 
 struct Channel {
     int cc[128], keyPressure[128], program = 0, bank = 0, lsb = 0, bend = 8192, pressure = 0, changes = 0, rpnM = 127, rpnL = 127, dataM = 0, dataL = 0;
-    float bendRange = 2, tune = 0, fine = 0, coarse = 0; bool drum = false, stale = true; int index = 0; FontList::Hit hit;
+    float bendRange = 2, tune = 0, fine = 0, coarse = 0; bool drum = false, stale = true, kit = false; int index = 0; FontList::Hit hit;
     void reset(bool all) {
         changes++; memset(keyPressure, 0, sizeof keyPressure);
         cc[1] = 0; cc[11] = 127; cc[64] = cc[65] = cc[66] = cc[67] = 0; bend = 8192; pressure = 0; rpnM = rpnL = 127;
@@ -67,14 +67,14 @@ struct Voice {
     const SoundBank::Region *region = nullptr; Channel *ch = nullptr; int key, note, vel, exclusive; Voice *before, *after_; int64_t serial;      // (before, after_: of the same channel and key)
     bool held, sustained, killed; int64_t offAt = NEVER; int delay = 0; float level; int modGen;
     Audio16 audio; int64_t frames, pos, loopStart, loopEnd, end; bool looping, loopUntilRelease; float g[GENS], basePitch, bendMod, gl, gr, rev, cho; bool first;
-    int vs, ms; float vt, mt, vAtt, mVal, vRel, mRel, killGain, modPhase, vibPhase, time, z1, z2;
+    int vs, ms; float vt, mt, vAtt, mVal, vRel, mRel, killGain, modPhase, vibPhase, time, z1, z2; int shift;       // (shift: by how many keys it was begun higher than its note)
     float modDelay, modRate, vibDelay, vibRate, fixedGain, tDelay, tAttack, tHold, tDecay, tRelease, sDelay, sAttack, sHold, sDecay, sRelease; double res, drop;     // (from the generators, by modulate)
     float wasCents, wasPan, panL, panR, wasFc, wasQ, b0, b1, a1, a2; int64_t wasInc; bool filterOn;
 
-    bool start(SoundBank &bank, const SoundBank::Region &r, Channel &c, int k, int v, const SynthSettings &set) {
+    bool start(SoundBank &bank, const SoundBank::Region &r, Channel &c, int k, int play, int v, const SynthSettings &set) {
         audio = bank.audio(*r.sample); if (!audio.d) return false;
         const SoundBank::Sample &s = *r.sample; region = &r; ch = &c; note = k;
-        key = r.gen[KEYNUM] >= 0 && r.gen[KEYNUM] < 128 ? r.gen[KEYNUM] : k; vel = r.gen[VELOCITY] >= 0 && r.gen[VELOCITY] < 128 ? r.gen[VELOCITY] : v; exclusive = r.gen[EXCLUSIVE];
+        key = r.gen[KEYNUM] >= 0 && r.gen[KEYNUM] < 128 ? r.gen[KEYNUM] : play; shift = play - k; vel = r.gen[VELOCITY] >= 0 && r.gen[VELOCITY] < 128 ? r.gen[VELOCITY] : v; exclusive = r.gen[EXCLUSIVE];
         const int64_t n = frames = s.frames; auto in = [n](int64_t x) { return x < 0 ? 0 : x > n ? n : x; };
         const int64_t a = in(r.gen[START] + 32768LL * r.gen[START_COARSE]), e = in(n + r.gen[END] + 32768LL * r.gen[END_COARSE]);
         const int64_t ls = in(s.loopStart + r.gen[LOOP_START] + 32768LL * r.gen[LOOP_START_COARSE]), le = in(s.loopEnd + r.gen[LOOP_END] + 32768LL * r.gen[LOOP_END_COARSE]);
@@ -181,7 +181,7 @@ struct Voice {
         if (g[VIBLFO_PITCH] != 0 && time > vibDelay) { vibPhase += dt * vibRate; vibPhase -= (int)vibPhase; vibLfo = triangle(vibPhase); }
         const float me = g[MODENV_PITCH] != 0 || g[MODENV_FC] != 0 ? modulation(dt, set) : 0, env = volume(dt, set);
         const float cents = basePitch + g[COARSE_TUNE] * 100 + g[FINE_TUNE] + ch->tune + (ch->bend - 8192) / 8192.f * ch->bendRange * 100 + bendMod
-            + modLfo * g[MODLFO_PITCH] + vibLfo * g[VIBLFO_PITCH] + me * g[MODENV_PITCH] + (ch->drum ? 0 : (float)(set.transpose * 100 + set.cents));
+            + modLfo * g[MODLFO_PITCH] + vibLfo * g[VIBLFO_PITCH] + me * g[MODENV_PITCH] + (ch->kit ? 0 : (float)((set.transpose - shift) * 100 + set.cents));
         if (cents != wasCents) { wasCents = cents; wasInc = std::max<int64_t>(1, (int64_t)(ratio(cents) * 4294967296.0)); }
         float gn = env * (modLfo != 0 ? gain(g[ATTENUATION] - modLfo * g[MODLFO_VOL]) : fixedGain);
         if (killed) { if (killGain <= 0) return false; killGain = std::max(0.f, killGain - dt / 0.006f); gn *= killGain; }
@@ -288,20 +288,23 @@ struct SynthPart {
         if (!fonts) return;
         if (c.stale) {
             const bool x = mode == Synth::RESET_XG, xg = x || fonts->xgDrums(), drum = c.drum || (xg && (c.bank == 127 || c.bank == 126 || c.bank == 120));
-            c.hit = drum ? fonts->find(128, 0, c.program, true) : fonts->find(x ? c.lsb : c.bank, x ? 0 : c.lsb, c.program, false); c.stale = false;
+            c.hit = drum ? fonts->find(128, 0, c.program, true) : fonts->find(x ? c.lsb : c.bank, x ? 0 : c.lsb, c.program, false); c.stale = false; c.kit = drum;
         }
         if (!c.hit.preset) return;
         const auto &regs = c.hit.bank->regions(*c.hit.preset); const bool mine = key % of == index;
         if (!mine && !c.hit.preset->exclusive) return;
         const int64_t id = ++serial;
+        // (semitones play the samples of the key that is meant, where the instrument has it; a drum kit's keys are all different instruments)
+        int play = c.kit ? key : std::max(0, std::min(127, key + set.transpose));
+        if (play != key) { bool has = false; for (const auto &q : regs) if (play >= q.loKey && play <= q.hiKey) { has = true; break; } if (!has) play = key; }
         for (const auto &q : regs) {
-            if (key < q.loKey || key > q.hiKey || vel < q.loVel || vel > q.hiVel) continue;
+            if (play < q.loKey || play > q.hiKey || vel < q.loVel || vel > q.hiVel) continue;
             const int x = q.gen[EXCLUSIVE];
             if (x != 0 && exclusives) for (Voice *v : active) if (v->ch == &c && v->exclusive == x && v->serial != id && !v->killed) cut(*v, false);
             if (!mine) continue;
             if (sounding >= limit) steal(set);
             if (pool.empty()) { all.emplace_back(new Voice); pool.push_back(all.back().get()); }
-            Voice &v = *pool.back(); if (!v.start(*c.hit.bank, q, c, key, vel, set)) continue;
+            Voice &v = *pool.back(); if (!v.start(*c.hit.bank, q, c, key, play, vel, set)) continue;
             pool.pop_back(); v.serial = id; v.delay = delay; if (gpu) v.place(*gpu); if (set.overrideLength) v.offAt = clock + (int64_t)(set.length * set.rate);
             active.push_back(&v); enter(v); sounding++;
         }

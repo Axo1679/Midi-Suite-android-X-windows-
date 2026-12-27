@@ -31,6 +31,8 @@ struct ViewSettings {
     int background = 0x303030, bar = 0x980A0D; std::vector<int> colors = Tint::palette(16); double noteSpeed = 0.06;
     template <class F> void each(F f) { f("keys", keys); f("firstKey", firstKey); f("lastKey", lastKey); f("clean", clean); f("lines", lines); f("keyboard", keyboard); f("flat", flat); f("loop", loopColors); f("bkg", background); f("bar", bar); f("colors", colors); f("noteSpeed", noteSpeed); }
 };
+/// A colour (its opacity in the highest bits, the rest times that) lighter by f 256ths, or darker below 0.
+inline uint32_t shade(uint32_t c, int f) { const int a = (int)(c >> 24); uint32_t o = c & 0xFF000000u; for (int s = 0; s < 24; s += 8) { const int v = (int)(c >> s & 255); o |= (uint32_t)(f > 0 ? v + ((a - v) * f >> 8) : v * (256 + f) >> 8) << s; } return o; }
 /// Threads that share out a frame's work, and into how many parts it is cut (some keys have more notes than others).
 Crew &drawers();
 const int PARTS = 12;
@@ -42,8 +44,15 @@ public:
     void build(Quads &q, const ViewSettings &v, int width, int height, int unit, int64_t timeUs);
     /// A colour for each of the notes'.
     const std::vector<Tint> &tints(const ViewSettings &v);
+    /// Counts how often those have changed.
+    int painted = 0;
+    /// How glossy the notes look, 0 to 1.
+    float gloss = 0;
+    const std::shared_ptr<Song> &from() const { return song; }
+    // (for Sparks, as they were in the last picture)
+    int firstKey() const { return startNote; } int lastKey() const { return endNote; } float whiteWidth() const { return wcx; } float keyLine() const { return ny + ncy; } float above() const { return ncy; } float left(int k) const { return noteX(k); } float wide(int k) const; const Tint *sounding(int k) const { return lit[k]; }
 private:
-    struct Share { Quads q; std::vector<int> next; std::vector<Note> found; NoteView see; int root(int i) { while (next[i] != i) { next[i] = next[next[i]]; i = next[i]; } return i; } };
+    struct Share { Quads q; std::vector<int> gap; std::vector<notes::Seen> found; notes::Sight see; };
     void globals(const ViewSettings &v, int64_t t); void background(Quads &q); void measures(Quads &q); void notes(Share &x, int k); void keys(Quads &q); void keysFlat(Quads &q); float noteX(int k) const;
     std::shared_ptr<Song> song; std::vector<Tint> tint; std::vector<int> tintsFor; bool tintsLoop = false; Tint bkg, red; int bkgFor = -1, redFor = -1;
     int w, h, startNote, endNote; float nx = 0, ny = 0, ncx, ncy, wcx, u = 1; int64_t now, span, rnd; bool clean, lines, flat; Share shares[PARTS]; const Tint *lit[129];

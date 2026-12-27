@@ -11,6 +11,21 @@ static int64_t freeMemory(void) {
     vm_statistics64_data_t v; mach_msg_type_number_t n = HOST_VM_INFO64_COUNT; const host_t host = mach_host_self(); vm_size_t page = 0; if (host_page_size(host, &page) != KERN_SUCCESS || host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&v, &n) != KERN_SUCCESS) return 0;
     return ((int64_t)v.free_count + (int64_t)v.external_page_count + (int64_t)v.purgeable_count) * (int64_t)page;
 }
+int64_t leftMemory(void) { const int64_t n = notes::memoryLeft(); return n == INT64_MAX ? MAX((int64_t)0, (int64_t)NSProcessInfo.processInfo.physicalMemory / 2 - ownMemory()) : n; }
+static int careful = 0;     // (how often it was ended for using too much: half as much from then on, each time)
+static NSString *version(void) { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @""; }
+void budgets(void) { const int64_t left = leftMemory(), may = ownMemory() + left; Song::memory = MIN(may * 2 / 5, left / 2) >> careful; Song::lack = may / 5; SoundBank::budget = (may / 5) >> careful; }
+void busy(NSString *what) {
+    static NSString *now = nil; NSUserDefaults *d = NSUserDefaults.standardUserDefaults; if (!what && !now) return;
+    now = what; if (what) [d setObject:@[ what, @((double)ownMemory()), @((double)leftMemory()) ] forKey:@"busy"]; else [d removeObjectForKey:@"busy"];
+}
+NSString *endedAt(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults; if ([[d stringForKey:@"carefulOf"] isEqualToString:version()]) careful = (int)MAX(0, MIN(3, [d integerForKey:@"careful"]));
+    NSArray *a = [d arrayForKey:@"busy"]; [d removeObjectForKey:@"busy"]; if (a.count != 3 || ![a[0] isKindOfClass:NSString.class] || ![a[1] isKindOfClass:NSNumber.class] || ![a[2] isKindOfClass:NSNumber.class]) return nil;
+    const double used = [a[1] doubleValue], left = [a[2] doubleValue]; NSString *s = [NSString stringWithFormat:@"MIDI Suite was closed while it was %@. It used %@ of memory just before, and iPadOS would have given it %@ more.", a[0], size((int64_t)used), size((int64_t)left)];
+    if (left > used * 0.6) return [s stringByAppendingString:@" So it was not for want of memory: please report it, with the song's name, if it happens again."];
+    careful = MIN(3, careful + 1); [d setInteger:careful forKey:@"careful"]; [d setObject:version() forKey:@"carefulOf"]; return [s stringByAppendingString:@" iPadOS closes apps that need too much. From now on MIDI Suite keeps fewer notes in memory, and more of them in the page file."];
+}
 @implementation MemoryPage { UIScrollView *_scroll; Column *_page; NSMutableArray<UILabel *> *_cells; Btn *_clean; UILabel *_said; NSTimer *_timer; BOOL _busy; }
 - (instancetype)initWithFrame:(CGRect)f { if ((self = [super initWithFrame:f])) { _scroll = [UIScrollView new]; _scroll.alwaysBounceVertical = YES; [self addSubview:_scroll]; } return self; }
 - (void)part:(NSString *)name rows:(NSArray<NSString *> *)rows {
@@ -37,7 +52,7 @@ static int64_t freeMemory(void) {
 }
 - (void)clean {
     if (_busy) return;
-    _busy = YES; _clean.title = @"Cleaning..."; _clean.enabled = NO; _said.text = @" "; const int64_t was = ownMemory(); if (S.memClose) [Home.now.player command:2];
+    _busy = YES; _clean.title = @"Cleaning..."; _clean.enabled = NO; _said.text = @" "; const int64_t was = ownMemory(); if (S.memClose) [Home.now.player command:2]; else [Home.now.player less];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [NSURLCache.sharedURLCache removeAllCachedResponses]; malloc_zone_pressure_relief(nullptr, 0); usleep(400000); malloc_zone_pressure_relief(nullptr, 0); const int64_t less = was - ownMemory();
         dispatch_async(dispatch_get_main_queue(), ^{ self->_busy = NO; self->_clean.title = @"Clean memory"; self->_clean.enabled = YES; self->_said.text = less < 1 << 20 ? @"Cleaned. There was nothing more to free." : [@"Cleaned: " stringByAppendingString:size(less)]; [self fill]; [self setNeedsLayout]; });

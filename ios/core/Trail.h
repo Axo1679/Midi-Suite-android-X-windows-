@@ -15,6 +15,11 @@ struct Mesh { std::vector<float> xyz; std::vector<uint32_t> abgr; int n = 0; voi
 
 class Trail {
 public:
+    /// How glossy the notes look, 0 to 1.
+    float gloss = 0;
+    const std::shared_ptr<Song> &from() const { return song; }
+    // (for Sparks, as they were in the last picture)
+    int firstKey() const { return first; } int lastKey() const { return last; } float start(int k) const { return x0[k] - 0.5f; } float wide(int k) const { return wd[k]; }
     Trail(std::shared_ptr<Song> s, Scene *c);
     void build(const TrailSettings &s, const ViewSettings &v, int w, int h, int64_t now);
     /// The notes, in parts to be drawn one after another.
@@ -27,22 +32,23 @@ public:
     bool lights(u8 *rgba) const;
     /// The glow goes behind the keys, or over them.
     bool auraFirst = false;
+    /// A note that sounds: it is brighter, over its whole length (up to z).
+    struct Glow { int start, color; float shade; double z; };
 private:
-    /// A note that sounds: it is brighter, over its whole length.
-    struct Glow { int start, color; float shade; };
-    struct Lane { std::vector<Glow> glow; std::vector<int> next; std::vector<float> bins; NoteView see; int root(int i) { while (next[i] != i) { next[i] = next[next[i]]; i = next[i]; } return i; } };
+    struct Lane { std::vector<Glow> glow; std::vector<int> gap; std::vector<uint32_t> bins; notes::Sight see; };
     void places(bool same); int row(double z) const { return (int)std::floor(rowK * std::atan((z + rowS) / rowH)); }
-    void playing(int k, int64_t now, int steps, const TrailSettings &s, const std::vector<Tint> &t); void cull(Lane &l, int k, int from, int to); void glows(const TrailSettings &s); void keyboard(const TrailSettings &s);
+    void playing(int k, int64_t now, int steps, const TrailSettings &s, const std::vector<Tint> &t); void cull(Lane &l, int k, int from, int to, const TrailSettings &s, const std::vector<Tint> &t); void glows(const TrailSettings &s); void keyboard(const TrailSettings &s);
     void lane(int part, int k, int64_t now, double unit, double zBack, double zFar, const TrailSettings &s, const std::vector<Tint> &t, float camX, bool sides); void face(Mesh &m, const float *p, uint32_t col) const;
-    std::shared_ptr<Song> song; Scene *scene; NoteView see; Lane lanes[PARTS];
+    std::shared_ptr<Song> song; Scene *scene; notes::Sight see; Lane lanes[PARTS];
     int first = 0, last = 128; float x0[257], wd[257], radius = 0; double press[257] = {}, glow[257] = {}; float left[257 * 3] = {}, right[257 * 3] = {}; bool lit[257] = {}; int64_t before = INT64_MIN; double owed = 0;
-    /// What a part of the song's time looks like on one key: how much of it is notes, and the one on top (its start, its colour).
-    struct Row { float cover; int32_t start; int color; };
+    typedef notes::Row Row;
     /// The far rows stay what they are from frame to frame, so each is worked out once, 32 at a time, and kept until others need its place. By key and by how long a row is (1 << level).
-    struct Shelf { std::vector<int64_t> tag; std::vector<Row> row; };
+    /// (bin: what 4 rows look like together, as the strips show them: 8 tops and 8 sides for each 32 rows; the part of it that is notes, and colours times that)
+    struct Shelf { std::vector<int64_t> tag; std::vector<Row> row; std::vector<uint32_t> bin; };
     Shelf shelf[257][40]; struct Run { int at, count, level; int64_t first; }; std::vector<Run> runs;       // (runs: the far rows of this frame, by length)
-    int kept[257]; std::vector<Note> keep[257]; std::vector<Row> far[257];      // (by key: the notes to draw; the far rows)
-    void fill(Lane &l, int k, int level, int64_t tile, Row *to);
+    int lighter = 0, darker = 0, deeper = 0; void round(uint32_t *c, bool side) const;
+    int kept[257]; std::vector<notes::Seen> keep[257]; struct Seg { const Row *row; const uint32_t *bin; int at, n; }; std::vector<Seg> far[257];      // (by key: the notes to draw; the far bins, n of them from number at on, where they lie on the shelf)
+    int tintsAt = -1; bool lightAt = false; std::vector<float> mid, faint_;     // (what the bins' colours were made with; where the middle of each bin is, and how much of it is left at the far end)
     double rowK = 1, rowH = 1, rowS = 0; int row0 = 0, rows = 0; std::vector<int64_t> rowAt;
     /// Single notes would be rough and flicker as they move past the pixels, wherever a pixel is not much smaller than they are. So from just behind the keys on (this row) the rows are parts of
     /// the song's time instead, the same ones in every frame: 4 to a bin that is about as deep as a pixel, and a bin's colour is the mean of its rows'. -1: none.

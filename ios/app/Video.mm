@@ -18,7 +18,7 @@ void videoAway(BOOL away) { static BOOL held = NO; if (away == held) return; hel
 /// The song's sound from a time on, block by block.
 struct VideoSound {
     std::shared_ptr<Song> song; Synth synth; Events ev; Arts arts; const int64_t from; const int least; const bool collapse; std::vector<int> at{ 0 }, msg{ Synth::RESET_GM }, last; int64_t block = 0; float l[BLOCK], r[BLOCK];
-    VideoSound(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, int64_t from, int least, bool collapse, int how) : song(s), synth(set, f), ev(s), arts(s->tracks), from(from), least(least), collapse(collapse), last(2048, -1) { arts.how = how; ev.seek(from); }
+    VideoSound(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, int64_t from, int least, bool collapse, int how) : song(s), synth(set, f), ev(s), arts(s), from(from), least(least), collapse(collapse), last(2048, -1) { arts.how = how; ev.seek(from); }
     void next() {
         const int64_t us = from + block * BLOCK * 1000000 / RATE, to = from + (block + 1) * BLOCK * 1000000 / RATE; block++;
         for (; ev.more(); ev.next()) {

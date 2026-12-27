@@ -4,7 +4,7 @@
 
 void Soft::frame(int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa, Graphs &graphs) {
     const int n = used = song ? std::max(1, std::min(4, ssaa)) : 1; pix.resize((size_t)w * h); const bool space = song && set.trail.on && t, flat = song && !space && s, plots = song && set.graphs.on;
-    if (space) t->build(set.trail, set.view, w, h, time); else if (flat) s->build(q, set.view, w * n, h * n, n, time);
+    if (space) { t->gloss = 0; t->build(set.trail, set.view, w, h, time); } else if (flat) { s->gloss = 0; s->build(q, set.view, w * n, h * n, n, time); }
     if (plots) {
         Stats::graphs(graphs, set, *song, time, w, h, density); const size_t all = graphs.argb.size(); xy.resize(all * 8); col.resize(all * 4);
         for (size_t i = 0; i < all; i++) {

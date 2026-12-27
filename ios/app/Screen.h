@@ -26,6 +26,11 @@
 - (const std::vector<Graphs::Text> &)texts;
 @end
 
+@class Screen;
+/// The semitone and pitch controls: in a window of their own from the player, and in Preferences > Audio.
+@interface PitchView : Column
+- (instancetype)initWithScreen:(Screen *)s;
+@end
 @interface Screen : UIViewController
 - (void)openURL:(NSURL *)u;
 /// A setting that is seen, heard, or needs the sound started anew has changed.
@@ -37,6 +42,8 @@
 - (double)finer;
 - (void)closePrefs;
 - (void)away:(BOOL)away;
+/// Gives back what memory the open song can do without.
+- (void)less;
 - (int)screenRate;
 - (void)addFonts;
 - (void)command:(int)c;
@@ -65,8 +72,15 @@
 @property(nonatomic) BOOL restart, theme;
 @end
 void saveSettings(void);
-/// This app's memory, in bytes.
+/// This app's memory, in bytes; and how much more iPadOS gives it (before iOS 13, which doesn't say: what is left of half of the device's).
 int64_t ownMemory(void);
+int64_t leftMemory(void);
+/// Sets how much of it notes and soundfonts may take: anew before each song, for that is not the same on every iPad, nor in every version of iPadOS.
+void budgets(void);
+/// Writes down what the app is at (nil: nothing that matters), so that the next start can tell if iPadOS ended it in the middle of that.
+void busy(NSString *what);
+/// What was written down and never taken back, in words for the user; nil: all was well.
+NSString *endedAt(void);
 /// What the loading window shows; status: said instead of the stage's name.
 @interface LoadPic : UIView
 - (instancetype)initWith:(std::shared_ptr<Loading>)l title:(NSString *)t;

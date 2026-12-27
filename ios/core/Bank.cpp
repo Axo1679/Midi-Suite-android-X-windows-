@@ -18,20 +18,22 @@ SoundBank::SoundBank(const std::string &p) : path(p), file(p) {
 }
 SoundBank::~SoundBank() { std::lock_guard<std::mutex> l(LOCK); total -= loaded; }
 
+/// A part of the file, copied. (Shorter where the file ends)
+static Bytes part(const File &f, int64_t at, int64_t n) { Bytes b((size_t)std::max<int64_t>(0, std::min(n, f.size - at))); if (!b.empty() && f.read(at, b.data(), (int64_t)b.size()) != (int64_t)b.size()) throw Fail("The file could not be read."); return b; }
 void SoundBank::readSf2() {
-    const u8 *d = file.data; const int64_t len = file.size; const std::string name = baseName(path);
-    if (len < 12 || !is(d, "RIFF")) throw Fail(name + ": not a RIFF file.");
+    const int64_t len = file.size; const std::string name = baseName(path); u8 d[12]; const auto look = [&](int64_t at) { memset(d, 0, sizeof d); file.f.read(at, d, sizeof d); };
+    look(0); if (len < 12 || !is(d, "RIFF")) throw Fail(name + ": not a RIFF file.");
     if (!is(d + 8, "sfbk")) throw Fail(name + ": not a SoundFont 2 file.");
-    struct Part { const char *id; int rec; const u8 *p; int64_t n; } t[9] = { { "phdr", 38 }, { "pbag", 4 }, { "pmod", 10 }, { "pgen", 4 }, { "inst", 22 }, { "ibag", 4 }, { "imod", 10 }, { "igen", 4 }, { "shdr", 46 } };
+    struct Part { const char *id; int rec; const u8 *p; int64_t n; Bytes own; } t[9] = { { "phdr", 38, nullptr, 0, {} }, { "pbag", 4, nullptr, 0, {} }, { "pmod", 10, nullptr, 0, {} }, { "pgen", 4, nullptr, 0, {} }, { "inst", 22, nullptr, 0, {} }, { "ibag", 4, nullptr, 0, {} }, { "imod", 10, nullptr, 0, {} }, { "igen", 4, nullptr, 0, {} }, { "shdr", 46, nullptr, 0, {} } };
     int64_t smpl = 0, smplLength = 0; bool got = false;
     for (int64_t at = 12; at + 8 <= len; ) {
-        const int64_t size = u32(d + at + 4), start = at + 8, end = std::min(start + size, len);
-        if (is(d + at, "LIST") && size >= 4 && start + 4 <= len) {
-            const bool audio = is(d + start, "sdta"), tables = is(d + start, "pdta"); got = got || tables;
+        look(at); const int64_t size = u32(d + 4), start = at + 8, end = std::min(start + size, len);
+        if (is(d, "LIST") && size >= 4 && start + 4 <= len) {
+            const bool audio = is(d + 8, "sdta"), tables = is(d + 8, "pdta"); got = got || tables;
             if (audio || tables) for (int64_t a = start + 4; a + 8 <= end; ) {
-                const int64_t n = u32(d + a + 4), s = a + 8;
-                if (audio && is(d + a, "smpl")) { smpl = s; smplLength = n; }
-                if (tables) for (Part &x : t) if (is(d + a, x.id)) { x.p = d + std::min(s, len); x.n = std::max<int64_t>(0, std::min(n, len - s)); }
+                look(a); const int64_t n = u32(d + 4), s = a + 8;
+                if (audio && is(d, "smpl")) { smpl = s; smplLength = n; }
+                if (tables) for (Part &x : t) if (is(d, x.id)) { x.own = part(file.f, s, n); x.p = x.own.data(); x.n = (int64_t)x.own.size(); }
                 a = s + n + (n & 1);
             }
         }
@@ -64,8 +66,7 @@ void SoundBank::readSf2() {
 
 void SoundBank::readV2() {
     enum { META, PHDR, PZONE, PMOD, PGEN, INST, IZONE, IMOD, IGEN, SHDR, DATA, SECTIONS }; const int64_t HEADER = 256, GUARD = 46;
-    const u8 *d = file.data; const int64_t len = file.size;
-    if (len < HEADER) throw Fail("File is too small to be an SF2v2.");
+    const int64_t len = file.size; if (len < HEADER) throw Fail("File is too small to be an SF2v2."); const Bytes head = part(file.f, 0, HEADER); const u8 *d = head.data();
     if (memcmp(d, "SF2v2BNK", 8) != 0) throw Fail("Not an SF2v2 file.");
     if (u32(d + 8) != 2) throw Fail("Unsupported SF2v2 version " + std::to_string(u32(d + 8)) + ".");
     const int64_t flags = u32(d + 12);
@@ -75,7 +76,7 @@ void SoundBank::readV2() {
     int64_t playStart = i64(d + 24 + SECTIONS * 16), playLength = i64(d + 32 + SECTIONS * 16);
     if ((flags & 2) == 0 || playStart < HEADER || playLength < 0 || playStart > len - playLength) playStart = playLength = 0;
     dataStart = off[DATA];
-    auto each = [&](int s, int rec, const std::function<void(const u8 *)> &f) { if (n[s] % rec != 0) throw Fail("A table has a bad size."); for (int64_t i = 0, z = n[s] / rec; i < z; i++) f(d + off[s] + i * rec); };
+    auto each = [&](int s, int rec, const std::function<void(const u8 *)> &f) { if (n[s] % rec != 0) throw Fail("A table has a bad size."); const Bytes b = part(file.f, off[s], n[s]); for (int64_t i = 0, z = n[s] / rec; i < z; i++) f(b.data() + i * rec); };
     auto zones = [&](int s, std::vector<Zone> &z) { each(s, 16, [&](const u8 *o) { z.push_back({ u32(o), u32(o + 4), u32(o + 8), u32(o + 12) }); }); };
     auto gens = [&](int s, std::vector<GenValue> &g) { each(s, 8, [&](const u8 *o) { g.push_back({ u16(o), i32(o + 4) }); }); };
     auto mods = [&](int s, std::vector<Mod> &m) { each(s, 10, [&](const u8 *o) { m.push_back({ u16(o), u16(o + 2), s16(o + 4), u16(o + 6), u16(o + 8) }); }); };
@@ -104,7 +105,10 @@ Audio16 SoundBank::audio(Sample &s) {
     Audio16 a; if (s.failed || s.frames < 1) return a;
     const bool raw = !v2 || s.playAt >= 0 || (s.format == 1 && s.bits == 16);
     const int64_t at = s.playAt >= 0 ? s.playAt : dataStart + s.offset;
-    if (raw && (at & 1) == 0) { if (at + s.frames * 2 > file.size) { s.failed = true; return a; } a.d = (const int16_t *)(file.data + at); return a; }
+    if (raw && (at & 1) == 0) {
+        const u8 *p = s.where.load(std::memory_order_acquire); if (!p) { std::lock_guard<std::mutex> l(LOCK); p = s.where; if (!p) { p = file.at(at, s.frames * 2); if (!p) { s.failed = true; return a; } s.where.store(p, std::memory_order_release); } }
+        a.d = (const int16_t *)p; return a;
+    }
     s.used = ++tick;
     std::lock_guard<std::mutex> l(LOCK);
     if (!s.data) {
@@ -112,8 +116,9 @@ Audio16 SoundBank::audio(Sample &s) {
         if (bytes > budget || at + s.frames * b > file.size) { s.failed = true; return a; }
         while (total + bytes > budget && evict(&s)) { /* until it fits */ }
         std::shared_ptr<std::vector<int16_t>> v; try { v = std::make_shared<std::vector<int16_t>>((size_t)s.frames); } catch (std::bad_alloc &) { return a; }
-        const u8 *p = file.data + at;
+        Bytes some; const u8 *p = nullptr; const int64_t each = 1 << 17;
         for (int64_t i = 0; i < s.frames; i++, p += b) {
+            if (i % each == 0) { try { some = part(file.f, at + i * b, std::min(each, s.frames - i) * b); } catch (...) { s.failed = true; return a; } p = some.data(); }
             double x;
             if (raw) { (*v)[i] = (int16_t)s16(p); continue; }
             if (s.format == 3) { if (b == 4) { float f; memcpy(&f, p, 4); x = f; } else memcpy(&x, p, 8); }

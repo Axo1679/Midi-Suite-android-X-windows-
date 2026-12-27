@@ -1,4 +1,5 @@
 #include "Painter.h"
+#include "ShineCode.h"
 #ifdef __APPLE__
 #include <OpenGLES/ES2/gl.h>
 #include <OpenGLES/ES2/glext.h>
@@ -58,11 +59,11 @@ void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Son
     }
     if (n == 1) { big.free(); W = w; H = h; }
     began = seconds(); used = n; finer = (double)W / w; const bool space = song && set.trail.on && t;
-    if (space) { t->build(set.trail, set.view, w, h, time); began = seconds(); if (set.look.rays) rays(*t, set, w, h); }      // (what is too small to be seen is left out by the size it is shown at)
+    if (space) { t->gloss = set.look.shine(); t->build(set.trail, set.view, w, h, time); began = seconds(); if (set.look.rays) rays(*t, set, w, h); }      // (what is too small to be seen is left out by the size it is shown at)
     glBindFramebuffer(GL_FRAMEBUFFER, n > 1 ? big.id : target); glViewport(0, 0, W, H); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     if (song) {
-        if (space) { behind(w, h, (float)set.trail.picLight / 100); if (set.look.rays && shine) blend(0); trail(*t, set); }
-        else if (s) { s->build(q, set.view, w * n, h * n, n, time); began = seconds(); quads(w * n, h * n); }
+        if (space) { behind(w, h, (float)set.trail.picLight / 100); if (set.look.rays && shine) blend(0); trail(*t, set); if (set.look.sparks) { Sparks &f = sparks(t->from()); f.deep(*t, s->tints(set.view), set.look, time); dots(t->camera); } }
+        else if (s) { s->gloss = set.look.shine(); s->build(q, set.view, w * n, h * n, n, time); began = seconds(); quads(w * n, h * n); if (set.look.sparks || set.look.keys) { Sparks &f = sparks(s->from()); f.flat(*s, set.view, set.look, time); const float m[] = { 2.f / (w * n), 0, 0, 0, 0, -2.f / (h * n), 0, 0, 0, 0, 1, 0, -1, 1, 0, 1 }; dots(m); } }
     }
     if (n > 1) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); if (W == w * n && H == h * n) mean(n); else shrink(finer); }
     if (more) after(end, plain.texture, w, h, set.look);
@@ -172,6 +173,15 @@ void Painter::trail(Trail &t, const Settings &set) {
     glDepthFunc(GL_LESS); mesh(t.keys, t.camera, 0);
     if (!t.auraFirst) { glDepthFunc(GL_ALWAYS); glow(t, strength); }
     glDisable(GL_DEPTH_TEST);
+}
+Sparks &Painter::sparks(const std::shared_ptr<Song> &s) { if (!flying || flying->song != s) flying.reset(new Sparks(s)); return *flying; }
+/// Sparks and light, added to the picture; m: where they are in it.
+void Painter::dots(const float *m) {
+    const Mesh &d = flying->dots; if (!d.n) return;
+    if (!dotProg) dotProg = program(shine::DOT_V, shine::DOT_F);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR); glUseProgram(dotProg); glUniformMatrix4fv(glGetUniformLocation(dotProg, "m"), 1, GL_FALSE, m); glEnableVertexAttribArray(UV); glVertexAttribPointer(UV, 2, GL_FLOAT, GL_FALSE, 0, uv.data());
+    for (int at = 0; at < d.n; at += BATCH) { const int n = std::min(BATCH, d.n - at); draw(3, &d.xyz[(size_t)at * 12], &d.abgr[(size_t)at * 4]); glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, idx.data()); }
+    glDisableVertexAttribArray(POS); glDisableVertexAttribArray(COL); glDisableVertexAttribArray(UV); glDisable(GL_BLEND);
 }
 void Painter::glow(Trail &t, float strength) {
     if (!t.aura.n) return;

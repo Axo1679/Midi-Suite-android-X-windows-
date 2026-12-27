@@ -1,5 +1,6 @@
 // 7z, rar and bz2 for Unpack.cpp: the port of the Android app's pack package.
 #include "Unpack.h"
+#include "Lzma.h"
 #include <climits>
 #pragma GCC diagnostic ignored "-Wparentheses"
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
@@ -623,6 +624,10 @@ struct Seven : Packed {
         }
         size_t j = 0; int fo = 0, in = 0; int64_t skip = 0;
         for (size_t i = 0; i < k; i++) { if (empty[i]) continue; while (fo < (int)folders.size() && in >= folders[(size_t)fo].files) { fo++; in = 0; skip = 0; } if (fo >= (int)folders.size() || j >= sizes.size() || sizes[j] < 0) throw Fail(DAMAGED); all.push_back({ fo, skip, sizes[j], crcs[j].first, crcs[j].second }); names.push_back(named[i]); skip += sizes[j]; in++; j++; }
+    }
+    bool plain(size_t item, notes::Unpack &u, uint32_t *crc, bool *checked) const override {
+        const Entry &e = all[item]; const Folder &f = folders[(size_t)e.folder]; if (f.coders.size() != 1 || f.sizes.size() != 1 || f.packs != 1 || f.firstPack >= (int)packs.size()) return false; const Coder &c = f.coders[0]; const Bytes &q = c.props; const bool two = c.id == 0x21 && q.size() == 1 && (q[0] & 63) <= 40; if (!two && (c.id != 0x030101 || q.size() < 5)) return false;
+        int64_t at = packAt; for (int i = 0; i < f.firstPack; i++) at += packs[(size_t)i]; need(at, packs[(size_t)f.firstPack]); const int d = q[0] & 63; u.kind = two ? notes::Unpack::LZMA2 : notes::Unpack::LZMA; u.at = at; u.to = at + packs[(size_t)f.firstPack]; u.props = q[0]; u.dict = !two ? (int64_t)le(&q[1], 4) : d == 40 ? 0xFFFFFFFFLL : (int64_t)(2 | (d & 1)) << (d / 2 + 11); u.size = f.sizes[0]; u.skip = e.skip; u.want = e.size; *crc = e.crc; *checked = e.checked; return true;
     }
     struct Enough {};
     void write(size_t item, const Out &o, uint32_t *crc, bool *checked) override {

@@ -28,6 +28,7 @@ public:
     bool grab(u8 *to, size_t stride, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa);
 private:
     // --- the effects (Shine.cpp)
+    std::unique_ptr<Sparks> flying; Sparks &sparks(const std::shared_ptr<Song> &s); unsigned dotProg = 0; void dots(const float *m);
     struct Shine; std::shared_ptr<Shine> shine; void rays(Trail &t, const Settings &set, int w, int h); void blend(unsigned texture); void after(unsigned target, unsigned texture, int w, int h, const LookSettings &s);
     Soft own; unsigned shown = 0, showProg = 0;
     unsigned photo = 0, photoProg = 0, free_ = 0; std::vector<u8> row; int photoW = 0, photoH = 0; void behind(int w, int h, float light); void sheet(unsigned p, unsigned texture, float x, float y0, float y1);
