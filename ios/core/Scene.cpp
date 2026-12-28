@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include <map>
 
 // ------------------------------------------------------------------ colours
 
@@ -48,7 +49,9 @@ void Scene::build(Quads &q, const ViewSettings &v, int width, int height, int un
     tints(v); w = width; h = height;
     if (bkgFor != v.background) { bkgFor = v.background; bkg = Tint(v.background, 0.7f, 1.3f); }
     if (redFor != v.bar) { redFor = v.bar; red = Tint(v.bar, 0.5, 0.2); }
-    std::shared_lock<std::shared_mutex> look(song->looking); globals(v, timeUs); song->seen(timeUs, span); background(q); if (lines) measures(q);
+    std::shared_lock<std::shared_mutex> look(song->looking); by = beat(v); globals(v, by ? by->at(timeUs) : timeUs); { const int64_t shown = now; now = timeUs; until = by ? std::max(now, by->back((double)(shown + span))) : now + span; }
+    if (by) { const int n = (int)std::max(1.f, ncy); rowAt.resize((size_t)n + 2); rowAt[0] = INT64_MIN; for (int i = 1; i <= n; i++) rowAt[(size_t)i] = (int64_t)std::ceil(by->back(rnd + (double)span * i / ncy) / (double)song->unit); rowAt[(size_t)n + 1] = INT64_MAX; }
+    song->seen(timeUs, until - now); background(q); if (lines) measures(q);
     for (auto &l : lit) l = nullptr;
     int order[130], all = 0; for (int layer = 0; layer < 2; layer++) for (int k = std::max(0, startNote - 1); k <= std::min(127, endNote + 1); k++) if (K.black[k] == (layer == 1)) order[all++] = k;
     drawers().run(PARTS, [&](int p) { Share &x = shares[p]; x.q.clear(); for (int i = all * p / PARTS, z = all * (p + 1) / PARTS; i < z; i++) notes(x, order[i]); });
@@ -83,11 +86,11 @@ void Scene::measures(Quads &q) {
     if (si >= 0) { per = s.sign[si] >> 8; type = 1LL << (s.sign[si] & 31); from = s.signTick[si]; }
     cur--;
     for (int guard = 0; guard < 100000; guard++) {
-        int64_t nt = from + beat(cur + 1, type, from, div) * div * 4 / type;
+        int64_t nt = from + ::beat(cur + 1, type, from, div) * div * 4 / type;
         while (ti + 1 < (int)s.tempo.size() && nt > s.tempoTick[ti + 1]) ti++;
-        while (si + 1 < (int)s.sign.size() && nt > s.signTick[si + 1]) { si++; per = s.sign[si] >> 8; type = 1LL << (s.sign[si] & 31); from = s.signTick[si]; nt = from + beat(from + 1, type, from, div) * div * 4 / type; }
-        const int64_t b = beat(nt, type, from, div), at = s.tempoUs[ti] + s.tempo[ti] * (nt - s.tempoTick[ti]) / div; if (at > now + span) return;
-        const float y = near(ny + ncy * (1 - (float)(at - rnd) / span));
+        while (si + 1 < (int)s.sign.size() && nt > s.signTick[si + 1]) { si++; per = s.sign[si] >> 8; type = 1LL << (s.sign[si] & 31); from = s.signTick[si]; nt = from + ::beat(from + 1, type, from, div) * div * 4 / type; }
+        const int64_t b = ::beat(nt, type, from, div), at = s.tempoUs[ti] + s.tempo[ti] * (nt - s.tempoTick[ti]) / div; if (at > until) return;
+        const float y = near(ny + ncy * (1 - (float)((by ? by->at(at) : at) - rnd) / span));
         if (per != 0 && std::llabs(b) % per == 0 && y + u > ny) q.rect(nx, y - u, ncx, 3 * u, bkg.dark, bkg.dark, bkg.veryDark, bkg.veryDark);
         if (nt <= cur) return;
         cur = nt;
@@ -97,14 +100,19 @@ void Scene::measures(Quads &q) {
 float Scene::wide(int k) const { return K.black[k] ? wcx * SHARP : wcx; }
 void Scene::notes(Share &x, int k) {
     const size_t rows = (size_t)std::max(1.f, ncy) + 2; if (x.found.size() < rows) { x.found.resize(rows); x.gap.resize(rows * 2); }
-    int on; int n = notes::flat(x.see, { now, rnd, span, ny, ncy, u, clean }, k, x.found.data(), x.gap.data(), on); if (on >= 0) lit[k] = &tint[(size_t)on]; if (n == 0) return;
+    int on = -1, n; if (!by) n = notes::flat(x.see, { now, rnd, span, ny, ncy, u, clean }, k, x.found.data(), x.gap.data(), on);
+    else {
+        const int t = (int)(now >= 0 ? now / song->unit : -((-now + song->unit - 1) / song->unit)); notes::Seen o[16]; int hard[16]; if (t >= 0 && notes::sounding(x.see, k, t, o, hard) > 0) on = o[0].color;
+        n = notes::along(x.see, k, t, (int)std::min<int64_t>(INT_MAX - 1, until / song->unit), rowAt.data(), (int)std::max(1.f, ncy), x.found.data(), x.gap.data());
+    }
+    if (on >= 0) lit[k] = &tint[(size_t)on]; if (n == 0) return;
     const int64_t U = song->unit; const auto &found = x.found;
     const float px = noteX(k), cx = K.black[k] ? wcx * SHARP : wcx, in = std::max(std::min(std::floor(wcx * 0.15f / 2 + 0.5f), 3 * u), u), lo = ny - 5, hi = ny + ncy + 5; Quads &q = x.q;
     // (as if it were round: a shine along it, left of its middle)
     const auto glossy = [&](float a, float b, float w, float h, const Tint &c) { const int s = (int)(shade(0xFF000000u | (uint32_t)c.primary, (int)(150 * gloss)) & 0xFFFFFF); const float m = w * 0.35f; q.rect(a, b, m, h, c.primary, s, s, c.primary); q.rect(a + m, b, w - m, h, s, c.dark, c.dark, s); };
     while (n > 0) {
-        const notes::Seen &o = found[(size_t)--n]; const int e = o.end, b = o.start; float y = std::floor(ny + ncy * (1 - (float)((int64_t)b * U - rnd) / span) + 0.5f), cy;
-        if (clean) cy = std::max(u, y - near(ny + ncy * (1 - (float)((int64_t)e * U - rnd) / span))); else cy = near(ncy * ((float)((int64_t)(e - b) * U) / span));
+        const notes::Seen &o = found[(size_t)--n]; const int e = o.end, b = o.start; float y = std::floor(ny + ncy * (1 - (float)(at(b) - rnd) / span) + 0.5f), cy;
+        if (clean) cy = std::max(u, y - near(ny + ncy * (1 - (float)(at(e) - rnd) / span))); else cy = near(ncy * (by ? (float)(at(e) - at(b)) / span : (float)((int64_t)(e - b) * U) / span));
         if (y > hi) { cy -= y - hi; y = hi; }
         if (y - cy < lo) { cy -= lo - (y - cy); y = lo + cy; }
         const Tint &c = tint[o.color]; if (flat) { if (gloss > 0 && cx >= 6 * u) glossy(px, y - cy, cx, cy, c); else q.rect(px, y - cy, cx, cy, c.primary); continue; }
@@ -155,3 +163,16 @@ void Scene::keysFlat(Quads &q) {
     }
     for (int i = startNote; i <= endNote; i++) if (black(i)) face(q, lit[i], noteX(i), y, wcx * SHARP, scy, KBBACK.veryDark);
 }
+
+// ------------------------------------------------------------------ tick based note timing
+
+std::shared_ptr<const Beat> Beat::of(const std::shared_ptr<Song> &s) {
+    if ((s->division & 0x8000) || s->division <= 0) return nullptr;
+    std::map<int, int64_t> all; const size_t n = s->tempo.size(); for (size_t i = 0; i < n; i++) { const int64_t len = (i + 1 < n ? s->tempoUs[i + 1] : std::max(s->totalUs, s->tempoUs[i] + 1)) - s->tempoUs[i]; if (len > 0) all[s->tempo[i]] += len; }
+    if (all.size() < 2) return nullptr;
+    int best = 0; int64_t most = 0; for (const auto &e : all) if (e.first > 0 && e.second > most) { most = e.second; best = e.first; }
+    if (!best) return nullptr;
+    auto b = std::make_shared<Beat>(); b->s = s.get(); b->base = (double)best / s->division; b->first = std::max(0, Song::last(s->tempoUs, 0)); return b;
+}
+int64_t Beat::at(int64_t us) const { const size_t i = (size_t)std::max(first, Song::last(s->tempoUs, us)); return (int64_t)std::floor((s->tempoTick[i] + (us - s->tempoUs[i]) * (double)s->division / std::max(1, s->tempo[i])) * base + 0.5); }
+int64_t Beat::back(double v) const { const double tick = v / base; const size_t i = (size_t)std::max(first, Song::last(s->tempoTick, (int64_t)std::floor(std::max(-9e17, std::min(9e17, tick))))); return (int64_t)std::max(-9e17, std::min(9e17, std::floor(s->tempoUs[i] + (tick - s->tempoTick[i]) * s->tempo[i] / s->division))); }

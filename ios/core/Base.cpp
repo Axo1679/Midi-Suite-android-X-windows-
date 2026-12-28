@@ -63,7 +63,7 @@ void Crew::work() {
     }
 }
 void Crew::run(int n, const std::function<void(int)> &j) {
-    if (threads.empty() || n < 2) { for (int i = 0; i < n; i++) j(i); return; }
+    if (threads.empty() || n < 2 || alone()) { for (int i = 0; i < n; i++) j(i); return; }
     std::lock_guard<std::mutex> turn(one);      // (one job at a time, whoever calls)
     { std::lock_guard<std::mutex> l(m); job = &j; parts = n; next = 0; busy = (int)threads.size(); round++; }
     go.notify_all();

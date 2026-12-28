@@ -2,9 +2,8 @@
 #pragma clang diagnostic ignored "-Wunused-function"
 #include "Raster.h"
 
-void Soft::frame(int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa, Graphs &graphs) {
-    const int n = used = song ? std::max(1, std::min(4, ssaa)) : 1; pix.resize((size_t)w * h); const bool space = song && set.trail.on && t, flat = song && !space && s, plots = song && set.graphs.on;
-    if (space) { t->gloss = 0; t->build(set.trail, set.view, w, h, time); } else if (flat) { s->gloss = 0; s->build(q, set.view, w * n, h * n, n, time); }
+void Soft::frame(int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa, Graphs &graphs, bool own) {
+    const bool plots = song && set.graphs.on; const int way = song && s && t ? Both::way(set) : +Both::OFF; used = 1;
     if (plots) {
         Stats::graphs(graphs, set, *song, time, w, h, density); const size_t all = graphs.argb.size(); xy.resize(all * 8); col.resize(all * 4);
         for (size_t i = 0; i < all; i++) {
@@ -12,7 +11,16 @@ void Soft::frame(int w, int h, Scene *s, Trail *t, const Song *song, int64_t tim
             const uint32_t k = graphs.argb[i]; for (int j = 0; j < 4; j++) col[i * 4 + j] = (k & 0xFF00FF00u) | (k & 255) << 16 | (k >> 16 & 255);
         }
     }
-    const int bands = std::max(drawers().size * 3, (int)((int64_t)w * h * n * n * 8 >> 24) + 1); drawers().run(bands, [&](int i) { band(i, bands, w, h, n, space ? t : nullptr, flat, set, plots ? &graphs : nullptr); });
+    if (way == Both::OFF) { view(w, h, song && set.trail.on && t, s, t, song, time, set, ssaa, plots ? &graphs : nullptr); return; }
+    const Both b(way, w, h); whole.assign((size_t)w * h, 0xFF000000u);
+    for (int i = 0; i < 2; i++) { view(b.w, b.h, i == 1, s, t, song, time, set, own ? Both::samples(set, i == 1, ssaa) : ssaa, nullptr); const int X = i ? b.deepX : b.flatX, Y = i ? b.deepY : b.flatY; for (int y = 0; y < b.h; y++) memcpy(&whole[(size_t)(Y + y) * w + X], &pix[(size_t)y * b.w], (size_t)b.w * 4); }
+    pix.swap(whole); if (plots) { RTo o = { pix.data(), nullptr, w, h, 0, h }; rquads(&o, xy.data(), col.data(), (int)graphs.argb.size(), R_TIMES); }
+}
+/// One of the two views, into pix.
+void Soft::view(int w, int h, bool space, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, const Graphs *plots) {
+    const int n = song ? std::max(1, std::min(4, ssaa)) : 1; used = std::max(used, n); pix.resize((size_t)w * h); const bool flat = song && !space && s;
+    if (space) { t->gloss = 0; t->build(set.trail, set.view, w, h, time); } else if (flat) { s->gloss = 0; s->build(q, set.view, w * n, h * n, n, time); }
+    const int bands = std::max(drawers().size * 3, (int)((int64_t)w * h * n * n * 8 >> 24) + 1); drawers().run(bands, [&](int i) { band(i, bands, w, h, n, space ? t : nullptr, flat, set, plots); });
 }
 /// Some of the frame's rows, from the background to the graphs.
 void Soft::band(int i, int bands, int w, int h, int n, Trail *t, bool flat, const Settings &set, const Graphs *plots) {

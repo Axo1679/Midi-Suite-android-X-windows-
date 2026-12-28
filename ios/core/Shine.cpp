@@ -51,7 +51,7 @@ void Painter::blend(unsigned i) {
     glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE); sheet(s.add, s.ray[i].texture, 1, -1, 1); glDisable(GL_BLEND);
 }
 /// What is done with the whole picture: bloom, colours, darker corners.
-void Painter::after(unsigned target, unsigned texture, int w, int h, const LookSettings &k) {
+void Painter::after(unsigned target, unsigned texture, int x, int y, int w, int h, const LookSettings &k) {
     if (!shine) shine.reset(new Shine); Shine &s = *shine; float bloom = 0;
     if (k.bloom && k.bloomStrength > 0) {
         // (halves of halves, as many as the glow is to be wide; then each is spread into the one twice its size)
@@ -66,6 +66,6 @@ void Painter::after(unsigned target, unsigned texture, int w, int h, const LookS
         }
     }
     if (!s.last) s.last = program(THROUGH, shine::LAST_F);
-    const unsigned p = s.last; glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); glUseProgram(p); glUniform1i(glGetUniformLocation(p, "photo"), 0); glUniform1i(glGetUniformLocation(p, "glow"), 1); one(p, "bloom", bloom); const auto of = [&](double v) { return k.colours ? (float)(v / 100) : 1; };
+    const unsigned p = s.last; glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(x, y, w, h); glUseProgram(p); glUniform1i(glGetUniformLocation(p, "photo"), 0); glUniform1i(glGetUniformLocation(p, "glow"), 1); one(p, "bloom", bloom); const auto of = [&](double v) { return k.colours ? (float)(v / 100) : 1; };
     two(p, "light", of(k.brightness), of(k.contrast)); two(p, "rest", of(k.saturation), k.corners ? (float)(k.cornerStrength / 100) : 0); one(p, "wide", (float)w / h); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, bloom > 0 ? s.half[0].texture : texture); sheet(p, texture, 1, -1, 1);
 }

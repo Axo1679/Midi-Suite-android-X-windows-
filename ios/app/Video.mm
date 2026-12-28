@@ -7,6 +7,11 @@
 #import <CoreVideo/CoreVideo.h>
 #import <OpenGLES/EAGL.h>
 #include <OpenGLES/ES2/gl.h>
+#include <OpenGLES/ES2/glext.h>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <thread>
 #include <unistd.h>
 #include "../core/Arts.h"
 
@@ -18,7 +23,7 @@ void videoAway(BOOL away) { static BOOL held = NO; if (away == held) return; hel
 /// The song's sound from a time on, block by block.
 struct VideoSound {
     std::shared_ptr<Song> song; Synth synth; Events ev; Arts arts; const int64_t from; const int least; const bool collapse; std::vector<int> at{ 0 }, msg{ Synth::RESET_GM }, last; int64_t block = 0; float l[BLOCK], r[BLOCK];
-    VideoSound(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, int64_t from, int least, bool collapse, int how) : song(s), synth(set, f), ev(s), arts(s), from(from), least(least), collapse(collapse), last(2048, -1) { arts.how = how; ev.seek(from); }
+    VideoSound(std::shared_ptr<Song> s, const SynthSettings &set, std::shared_ptr<FontList> f, int64_t from, int least, bool collapse, int how) : song(s), synth(set, f), ev(s), arts(s), from(from), least(least), collapse(collapse), last(2048, -1) { arts.how = how; synth.every = how == Arts::OFF; ev.seek(from); }
     void next() {
         const int64_t us = from + block * BLOCK * 1000000 / RATE, to = from + (block + 1) * BLOCK * 1000000 / RATE; block++;
         for (; ev.more(); ev.next()) {
@@ -44,21 +49,66 @@ std::string compareSynth(std::shared_ptr<Song> song, SynthSettings s, std::share
     return say + " as fast as it plays (more is better)." + (d <= e * 1e-6 ? " They sound the same." : " They don't sound the same here: better use the CPU.");
 }
 
-/// The words over the picture: the statistics box and the graphs'.
-static void words(CVPixelBufferRef b, const Settings &s, const Song &song, int64_t t, int w, int h, float density, const Graphs *g) {
-    const int lines = s.vidStats ? s.stats & ~(31 << 9) : 0; const bool plots = g && !g->texts.empty(); if (!lines && !plots) return;
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB(); CGContextRef c = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(b), (size_t)w, (size_t)h, 8, CVPixelBufferGetBytesPerRow(b), space, (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Little); CGColorSpaceRelease(space); if (!c) return;
-    CGContextTranslateCTM(c, 0, h); CGContextScaleCTM(c, 1, -1); UIGraphicsPushContext(c);
-    auto write = [&s](NSString *x, CGFloat a, CGFloat y, UIFont *f, UIColor *k, CGFloat d) { if (s.statShadow) [x drawAtPoint:CGPointMake(a + d, y + d) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: rgb(0x404040) }]; [x drawAtPoint:CGPointMake(a, y) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: k }]; };
-    if (lines) {
+/// The words over the picture: the statistics box (0) or the graphs' (1). Without c: only where they are.
+static CGRect words(int part, CGContextRef c, const Settings &s, const Song &song, int64_t t, int w, int h, float density, const Graphs &g) {
+    const int lines = s.vidStats ? s.stats & ~(255 << 9) : 0; if (part == 0 ? !lines : !s.graphs.on || g.texts.empty()) return CGRectNull;
+    if (c) UIGraphicsPushContext(c); CGRect all = CGRectNull;
+    const auto write = [&s, c](NSString *x, CGFloat a, CGFloat y, UIFont *f, UIColor *k, CGFloat d) { if (!c) return; if (s.statShadow) [x drawAtPoint:CGPointMake(a + d, y + d) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: rgb(0x404040) }]; [x drawAtPoint:CGPointMake(a, y) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: k }]; };
+    if (part == 0) {
         std::string v[Stats::LINES]; Stats::values(v, song, t, s.vidFps); const CGFloat k = s.statPx * density / 15; UIFont *f = [UIFont systemFontOfSize:15 * k]; NSDictionary *a = @{ NSFontAttributeName: f }; CGFloat most = 0; int n = 0;
         for (int i = 0; i < Stats::LINES; i++) if (lines >> i & 1) { n++; most = MAX(most, [@(Stats::LABELS[i]) sizeWithAttributes:a].width + [ns(v[i]) sizeWithAttributes:a].width + 12 * k); }
-        const CGFloat wide = MAX(156 * k, most + 12 * k), high = (6 + 16 * n) * k, keys = s.view.keyboard && !s.trail.on ? h * 0.26 : 0, x = s.statCorner & 1 ? 0 : w - wide; CGFloat y = s.statCorner & 2 ? h - keys - high : 0;
-        if (s.statBack) { [[UIColor colorWithWhite:0 alpha:0.5] setFill]; UIRectFillUsingBlendMode(CGRectMake(x, y, wide, high), kCGBlendModeNormal); }
-        y += 3 * k; for (int i = 0; i < Stats::LINES; i++) if (lines >> i & 1) { NSString *q = ns(v[i]); const CGFloat top = y + 13 * k - f.ascender; write(@(Stats::LABELS[i]), x + 6 * k, top, f, UIColor.whiteColor, k); write(q, x + wide - 6 * k - [q sizeWithAttributes:a].width, top, f, UIColor.whiteColor, k); y += 16 * k; }
+        const CGFloat wide = MAX(156 * k, most + 12 * k), high = (6 + 16 * n) * k, keys = h * Both::keys(s, s.statCorner & 1), x = s.statCorner & 1 ? 0 : w - wide; CGFloat y = s.statCorner & 2 ? h - keys - high : 0; all = CGRectMake(x, y, wide, high);
+        if (c && s.statBack) { [[UIColor colorWithWhite:0 alpha:0.5] setFill]; UIRectFillUsingBlendMode(all, kCGBlendModeNormal); }
+        if (c) { y += 3 * k; for (int i = 0; i < Stats::LINES; i++) if (lines >> i & 1) { NSString *q = ns(v[i]); const CGFloat top = y + 13 * k - f.ascender; write(@(Stats::LABELS[i]), x + 6 * k, top, f, UIColor.whiteColor, k); write(q, x + wide - 6 * k - [q sizeWithAttributes:a].width, top, f, UIColor.whiteColor, k); y += 16 * k; } }
+    } else for (const Graphs::Text &x : g.texts) { UIFont *f = [UIFont systemFontOfSize:x.px]; NSString *q = ns(x.s); const CGFloat top = x.y + x.px * 0.95 - f.ascender; if (!c) { const CGSize z = [q sizeWithAttributes:@{ NSFontAttributeName: f }]; all = CGRectUnion(all, CGRectMake(x.x, top, z.width + x.px / 5, z.height + x.px / 5)); } write(q, x.x, top, f, rgb(x.rgb), x.px / 15); }
+    if (c) UIGraphicsPopContext(); return all;
+}
+/// Onto a finished picture in memory.
+static void words(CVPixelBufferRef b, const Settings &s, const Song &song, int64_t t, int w, int h, float density, const Graphs &g) {
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB(); CGContextRef c = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(b), (size_t)w, (size_t)h, 8, CVPixelBufferGetBytesPerRow(b), space, (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Little); CGColorSpaceRelease(space); if (!c) return;
+    CGContextTranslateCTM(c, 0, h); CGContextScaleCTM(c, 1, -1); for (int i = 0; i < 2; i++) words(i, c, s, song, t, w, h, density, g); CGContextRelease(c);
+}
+/// The same words as pictures for the graphics chip, only as large as they are. For the thread with its context.
+struct Labels {
+    GLuint texture[2] = {}; std::vector<u8> px; std::vector<Painter::Lay> lay;
+    void make(const Settings &s, const Song &song, int64_t t, int w, int h, float density, const Graphs &g) {
+        lay.clear();
+        for (int i = 0; i < 2; i++) {
+            const CGRect r = CGRectIntersection(CGRectIntegral(words(i, nullptr, s, song, t, w, h, density, g)), CGRectMake(0, 0, w, h)); if (CGRectIsNull(r) || r.size.width < 1 || r.size.height < 1) continue;
+            const int x = (int)r.origin.x, y = (int)r.origin.y, W = (int)r.size.width, H = (int)r.size.height; px.assign((size_t)W * H * 4, 0); CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB(); CGContextRef c = CGBitmapContextCreate(px.data(), (size_t)W, (size_t)H, 8, (size_t)W * 4, space, (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big); CGColorSpaceRelease(space); if (!c) continue;
+            CGContextTranslateCTM(c, -x, H + y); CGContextScaleCTM(c, 1, -1); words(i, c, s, song, t, w, h, density, g); CGContextRelease(c);
+            glActiveTexture(GL_TEXTURE0); if (!texture[i]) glGenTextures(1, &texture[i]); glBindTexture(GL_TEXTURE_2D, texture[i]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data()); lay.push_back({ texture[i], x, y, W, H });
+        }
     }
-    if (plots) for (const Graphs::Text &x : g->texts) { UIFont *f = [UIFont systemFontOfSize:x.px]; write(ns(x.s), x.x, x.y + x.px * 0.95 - f.ascender, f, rgb(x.rgb), x.px / 15); }
-    UIGraphicsPopContext(); CGContextRelease(c);
+};
+/// The sound, made on a thread of its own up to 20 seconds before it is wanted.
+class SoundAhead {
+public:
+    enum { MANY = BLOCK * 8 }; typedef std::vector<int16_t> Piece;
+    SoundAhead(std::unique_ptr<VideoSound> v, std::function<double(int64_t)> loud) : snd(std::move(v)), loud(std::move(loud)), t([this] { work(); }) {}
+    ~SoundAhead() { { std::lock_guard<std::mutex> l(m); over = true; } go.notify_all(); t.join(); }
+    /// The next piece; false: it is not there yet.
+    bool take(Piece &p) { std::lock_guard<std::mutex> l(m); if (bad) std::rethrow_exception(bad); if (made.empty()) return false; p = std::move(made.front()); made.pop_front(); go.notify_all(); return true; }
+private:
+    void work() {
+        try {
+            for (int64_t at = 0; ; ) {
+                { std::unique_lock<std::mutex> l(m); go.wait(l, [&] { return over || made.size() < 20 * RATE / MANY; }); if (over) return; }
+                Piece p((size_t)MANY * 2); for (int i = 0; i < 8; i++) { snd->next(); for (int k = 0; k < BLOCK; k++, at++) { const float g = (float)loud(at) * 32767; p[(size_t)(i * BLOCK + k) * 2] = (int16_t)lrintf(MAX(-1.f, MIN(1.f, snd->l[k])) * g); p[(size_t)(i * BLOCK + k) * 2 + 1] = (int16_t)lrintf(MAX(-1.f, MIN(1.f, snd->r[k])) * g); } }
+                std::lock_guard<std::mutex> l(m); made.push_back(std::move(p));
+            }
+        } catch (...) { std::lock_guard<std::mutex> l(m); bad = std::current_exception(); }
+    }
+    std::unique_ptr<VideoSound> snd; std::function<double(int64_t)> loud; std::mutex m; std::condition_variable go; std::deque<Piece> made; bool over = false; std::exception_ptr bad; std::thread t;
+};
+/// A picture on its way: drawn, but perhaps not finished yet by the graphics chip.
+struct Flight { CVPixelBufferRef b = nullptr; CVOpenGLESTextureRef t = nullptr; GLsync done = nullptr; int64_t f = 0; void end() { if (done) glDeleteSyncAPPLE(done); if (t) CFRelease(t); if (b) CVPixelBufferRelease(b); done = nullptr; t = nullptr; b = nullptr; } };
+/// Whether two pictures are the same, but for a hair.
+static bool alike(CVPixelBufferRef a, CVPixelBufferRef b, int w, int h) {
+    int64_t d = 0, n = 0; CVPixelBufferLockBaseAddress(a, kCVPixelBufferLock_ReadOnly); CVPixelBufferLockBaseAddress(b, kCVPixelBufferLock_ReadOnly); const u8 *p = (const u8 *)CVPixelBufferGetBaseAddress(a), *q = (const u8 *)CVPixelBufferGetBaseAddress(b); const size_t i = CVPixelBufferGetBytesPerRow(a), j = CVPixelBufferGetBytesPerRow(b);
+    if (p && q) for (int y = 0; y < h; y += 3) for (int x = 0; x < w; x += 3) for (int k = 0; k < 3; k++, n++) d += std::abs(p[y * i + x * 4 + k] - q[y * j + x * 4 + k]);
+    CVPixelBufferUnlockBaseAddress(b, kCVPixelBufferLock_ReadOnly); CVPixelBufferUnlockBaseAddress(a, kCVPixelBufferLock_ReadOnly); return n > 0 && d <= n * 2;
 }
 
 @implementation Making { std::shared_ptr<Song> _song; Settings _set; std::shared_ptr<FontList> _fonts; std::atomic<int64_t> _frame; std::atomic<bool> _stop, _over; int64_t _frames; double _from; }
@@ -79,37 +129,71 @@ static void words(CVPixelBufferRef b, const Settings &s, const Song &song, int64
     if (![out canApplyOutputSettings:vs forMediaType:AVMediaTypeVideo]) return s.vidHevc ? @"This device can't make HEVC videos of this size. Choose H.264 or a smaller size." : @"This device can't make videos of this size. Choose a smaller one.";
     AVAssetWriterInput *vi = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vs], *ai = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:as]; vi.expectsMediaDataInRealTime = NO; ai.expectsMediaDataInRealTime = NO;
     if (![out canAddInput:vi] || ![out canAddInput:ai]) return @"This device can't make a video like this."; [out addInput:vi]; [out addInput:ai];
-    AVAssetWriterInputPixelBufferAdaptor *to = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:vi sourcePixelBufferAttributes:@{ (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA), (__bridge NSString *)kCVPixelBufferWidthKey: @(w), (__bridge NSString *)kCVPixelBufferHeightKey: @(h) }];
+    AVAssetWriterInputPixelBufferAdaptor *to = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:vi sourcePixelBufferAttributes:@{ (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA), (__bridge NSString *)kCVPixelBufferWidthKey: @(w), (__bridge NSString *)kCVPixelBufferHeightKey: @(h), (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}, (__bridge NSString *)kCVPixelBufferOpenGLESCompatibilityKey: @YES }];
     if (![out startWriting]) return out.error.localizedDescription ?: @"The encoder could not be opened."; [out startSessionAtSourceTime:kCMTimeZero];
 
     EAGLContext *gl = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2]; if (!gl || ![EAGLContext setCurrentContext:gl]) return @"The graphics chip can't be used now.";
     NSData *a = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"aura" ofType:@"raw"]]; std::vector<u8> aura(4096); if (a.length >= 4096) memcpy(aura.data(), a.bytes, 4096);
     std::unique_ptr<Painter> paint; { std::lock_guard<std::mutex> g(GRAPHICS); paint.reset(new Painter(aura.data(), [](const std::string &x, float px) { return (float)[ns(x) sizeWithAttributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:px] }].width; })); loadPhoto(*paint); paint->soft = s.vidCpu; }
-    Scene scene(_song); Trail trail(_song, &scene); const int64_t first = _song->firstNoteUs - 3000000; const int ssaa = s.vidSsaa ? s.vidSsaa : s.trail.on ? s.ssTrail : s.ssPfa;
-    SynthSettings ss = s.forSynth(); ss.rate = RATE; ss.threads = MAX(ss.threads, 2); std::unique_ptr<VideoSound> snd(new VideoSound(_song, ss, _fonts, first, s.velFloor ? s.minVel : 0, s.collapse, s.arts));
+    const int64_t first = _song->firstNoteUs - 3000000; const int ssaa = s.vidSsaa ? s.vidSsaa : Both::samples(s); paint->own = !s.vidSsaa;
+    SynthSettings ss = s.forSynth(); ss.rate = RATE; ss.threads = MAX(ss.threads, 2); const int64_t quiet = _song->totalUs + 500000; SoundAhead snd(std::unique_ptr<VideoSound>(new VideoSound(_song, ss, _fonts, first, s.velFloor ? s.minVel : 0, s.collapse, s.arts)), [first, quiet](int64_t k) { return MAX(0.0, MIN(1.0, (quiet - (first + k * 1000000 / RATE)) / 500000.0)); });
     AudioStreamBasicDescription d = {}; d.mSampleRate = RATE; d.mFormatID = kAudioFormatLinearPCM; d.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked; d.mBytesPerPacket = d.mBytesPerFrame = 4; d.mFramesPerPacket = 1; d.mChannelsPerFrame = 2; d.mBitsPerChannel = 16; CMAudioFormatDescriptionRef fmt = nullptr; CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &d, 0, nullptr, 0, nullptr, nullptr, &fmt);
-    int64_t frame = 0, sound = 0; bool vdone = false, adone = false; NSString *why = nil; std::vector<int16_t> pcm(BLOCK * 2 * 8);
+    const int fps = s.vidFps; const auto when = [first, fps](int64_t f) { return first + (int64_t)llround(f * 1e6 / fps); };
+    std::unique_ptr<Early> early; std::unique_ptr<Scene> scene; std::unique_ptr<Trail> trail; if (s.vidCpu) { scene.reset(new Scene(_song)); trail.reset(new Trail(_song, scene.get())); } else early.reset(new Early(_song, s, w, h, MAX(1, MIN(+Painter::MOST, paint->own ? Both::samples(s, false, ssaa) : ssaa)), _frames, when));
+    // (the graphics chip draws right into the encoder's pictures, several on their way at once: nothing has to be fetched from it. Where it can't, or it does not come out right, they are fetched as before)
+    CVOpenGLESTextureCacheRef cache = nullptr; GLuint fb = 0; bool fast = !s.vidCpu && CVOpenGLESTextureCacheCreate(kCFAllocatorDefault, nullptr, gl, nullptr, &cache) == kCVReturnSuccess && cache; Labels labels; std::deque<Flight> way; int64_t drawn = 0;
+    int64_t frame = 0, sound = 0; bool vdone = false, adone = false; NSString *why = nil; SoundAhead::Piece pcm;
+    const auto buffer = [&]() -> CVPixelBufferRef { CVPixelBufferRef b = nullptr; if (!to.pixelBufferPool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, to.pixelBufferPool, &b) != kCVReturnSuccess) { why = out.error.localizedDescription ?: @"There is not enough free memory for a video this large. Choose a smaller size."; return nullptr; } return b; };
+    // picture f as before: fetched into memory
+    const auto slow = [&](CVPixelBufferRef b, int64_t f, Early::Shot *e) {
+        CVPixelBufferLockBaseAddress(b, 0); u8 *p = (u8 *)CVPixelBufferGetBaseAddress(b); const size_t row = CVPixelBufferGetBytesPerRow(b); bool ok; { std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; ok = e ? paint->grab(p, row, w, h, *e, _song.get(), when(f), density, s, ssaa) : paint->grab(p, row, w, h, scene.get(), trail.get(), _song.get(), when(f), density, s, ssaa); }
+        if (ok) words(b, s, *_song, when(f), w, h, density, paint->graphs); CVPixelBufferUnlockBaseAddress(b, 0); if (!ok) why = @"The graphics chip has no room for a video this large. Choose a smaller size."; return ok;
+    };
+    // picture f with the graphics chip alone
+    const auto quick = [&](Flight &x, int64_t f, Early::Shot &e) {
+        std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; while (glGetError() != GL_NO_ERROR) { }
+        if (CVOpenGLESTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, x.b, nullptr, GL_TEXTURE_2D, GL_RGBA, w, h, 0x80E1, GL_UNSIGNED_BYTE, 0, &x.t) != kCVReturnSuccess || !x.t) return false;
+        const GLuint name = CVOpenGLESTextureGetName(x.t); glBindTexture(GL_TEXTURE_2D, name); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (!fb) glGenFramebuffers(1, &fb); glBindFramebuffer(GL_FRAMEBUFFER, fb); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, name, 0); if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+        if (!paint->hidden(w, h, e, _song.get(), when(f), density, s, ssaa)) return false;
+        labels.make(s, *_song, when(f), w, h, density, paint->graphs); paint->send(fb, w, h, labels.lay); if (glGetError() != GL_NO_ERROR) return false;
+        x.done = glFenceSyncAPPLE(GL_SYNC_GPU_COMMANDS_COMPLETE_APPLE, 0); glFlush(); return x.done != nullptr;
+    };
+    const auto finished = [&](Flight &x, bool wait) { std::lock_guard<std::mutex> g(GRAPHICS); if (!x.done) return true; [EAGLContext setCurrentContext:gl]; const GLenum r = glClientWaitSyncAPPLE(x.done, GL_SYNC_FLUSH_COMMANDS_BIT_APPLE, wait ? 4000000 : 0); if (r == GL_WAIT_FAILED_APPLE) glFinish(); return r != GL_TIMEOUT_EXPIRED_APPLE; };
+    try {
     while (!(vdone && adone) && !why) @autoreleasepool {
         bool did = false; if (out.status == AVAssetWriterStatusFailed) { why = out.error.localizedDescription ?: @"The encoder stopped."; break; }
-        const int64_t end = vdone ? frame : _frames; const double vt = (double)frame / s.vidFps, at = (double)sound / RATE;
+        const int64_t end = vdone ? frame : _frames; const double vt = (double)frame / fps, at = (double)sound / RATE;
         if (!vdone && (_stop || frame >= _frames)) { [vi markAsFinished]; vdone = true; continue; }
-        if (!adone && at >= (double)end / s.vidFps) { [ai markAsFinished]; adone = true; continue; }
-        if (!adone && (vdone || at < vt + 1) && ai.readyForMoreMediaData) {
-            const int n = BLOCK * 8; for (int i = 0; i < 8; i++) { snd->next(); for (int k = 0; k < BLOCK; k++) { const double left = (_song->totalUs + 500000 - (first + (sound + i * BLOCK + k) * 1000000 / RATE)) / 500000.0; const float g = (float)MAX(0, MIN(1, left)) * 32767; pcm[(size_t)(i * BLOCK + k) * 2] = (int16_t)lrintf(MAX(-1.f, MIN(1.f, snd->l[k])) * g); pcm[(size_t)(i * BLOCK + k) * 2 + 1] = (int16_t)lrintf(MAX(-1.f, MIN(1.f, snd->r[k])) * g); } }
-            CMBlockBufferRef bb = nullptr; CMSampleBufferRef sb = nullptr; const size_t bytes = (size_t)n * 4;
+        if (!adone && at >= (double)end / fps) { [ai markAsFinished]; adone = true; continue; }
+        if (!adone && (vdone || at < vt + 1) && ai.readyForMoreMediaData && snd.take(pcm)) {
+            const int n = SoundAhead::MANY; CMBlockBufferRef bb = nullptr; CMSampleBufferRef sb = nullptr; const size_t bytes = (size_t)n * 4;
             if (CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, nullptr, bytes, kCFAllocatorDefault, nullptr, 0, bytes, kCMBlockBufferAssureMemoryNowFlag, &bb) != kCMBlockBufferNoErr || CMBlockBufferReplaceDataBytes(pcm.data(), bb, 0, bytes) != kCMBlockBufferNoErr
                 || CMAudioSampleBufferCreateReadyWithPacketDescriptions(kCFAllocatorDefault, bb, fmt, n, CMTimeMake(sound, RATE), nullptr, &sb) != noErr || ![ai appendSampleBuffer:sb]) why = out.error.localizedDescription ?: @"The sound could not be written.";
             if (sb) CFRelease(sb); if (bb) CFRelease(bb); sound += n; did = true;
         }
-        if (!why && !vdone && (adone || vt <= at + 0.5) && vi.readyForMoreMediaData) {
-            CVPixelBufferRef b = nullptr; if (!to.pixelBufferPool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, to.pixelBufferPool, &b) != kCVReturnSuccess) { why = out.error.localizedDescription ?: @"There is not enough free memory for a video this large. Choose a smaller size."; break; }
-            const int64_t t = first + (int64_t)llround(frame * 1e6 / s.vidFps); CVPixelBufferLockBaseAddress(b, 0); bool ok; { std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; ok = paint->grab((u8 *)CVPixelBufferGetBaseAddress(b), CVPixelBufferGetBytesPerRow(b), w, h, &scene, &trail, _song.get(), t, density, s, ssaa); }
-            if (ok) words(b, s, *_song, t, w, h, density, s.graphs.on ? &paint->graphs : nullptr);
-            CVPixelBufferUnlockBaseAddress(b, 0); if (!ok) why = @"The graphics chip has no room for a video this large. Choose a smaller size."; else if (![to appendPixelBuffer:b withPresentationTime:CMTimeMake(frame, s.vidFps)]) why = out.error.localizedDescription ?: @"A picture could not be written.";
-            CVPixelBufferRelease(b); _frame = ++frame; did = true;
+        // --- the next picture
+        if (!why && !vdone && !_stop && drawn < _frames && way.size() < (fast ? 3u : 1u)) {
+            Flight x; x.f = drawn; if (!(x.b = buffer())) break;
+            Early::Shot *e = early ? &early->take(drawn) : nullptr; bool ok = true;
+            if (fast && !quick(x, drawn, *e)) { CVPixelBufferRef b = x.b; x.b = nullptr; { std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; x.end(); } x.b = b; fast = false; NSLog(@"VIDEO the pictures are fetched"); ok = slow(x.b, drawn, e); }
+            else if (fast && (drawn == 0 || drawn == fps * 4)) {     // (compared with the sure way, twice)
+                { std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; glFinish(); } CVPixelBufferRef b = buffer(); if (!b) { x.end(); break; }
+                ok = slow(b, drawn, e); if (ok && !alike(x.b, b, w, h)) { std::swap(x.b, b); fast = false; } NSLog(@"VIDEO picture %lld %@", (long long)drawn, fast ? @"stays with the GPU" : @"did not come out right: they are fetched"); CVPixelBufferRelease(b);
+            } else if (!fast) ok = slow(x.b, drawn, e);
+            if (early) { early->n = paint->flatUsed; early->done(drawn); } if (!ok) { x.end(); break; }
+            way.push_back(x); drawn++; did = true;
         }
-        if (!did) usleep(1500);
+        // --- the oldest one, once it is finished
+        if (!why && !vdone && !way.empty() && (adone || vt <= at + 0.5) && vi.readyForMoreMediaData && finished(way.front(), !did)) {
+            Flight x = way.front(); way.pop_front(); if (![to appendPixelBuffer:x.b withPresentationTime:CMTimeMake(x.f, fps)]) why = out.error.localizedDescription ?: @"A picture could not be written.";
+            { std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; x.end(); if (cache && (x.f & 63) == 63) CVOpenGLESTextureCacheFlush(cache, 0); } _frame = ++frame; did = true;
+        }
+        if (!did) usleep(1000);
     }
+    } catch (const std::bad_alloc &) { why = @"There is not enough free memory for a video this large. Choose a smaller size."; } catch (const std::exception &e) { why = ns(e.what()); }
+    early.reset();
+    { std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; for (Flight &x : way) x.end(); if (fb) glDeleteFramebuffers(1, &fb); glDeleteTextures(2, labels.texture); if (cache) { CVOpenGLESTextureCacheFlush(cache, 0); CFRelease(cache); } }
     if (fmt) CFRelease(fmt);
     { std::lock_guard<std::mutex> g(GRAPHICS); [EAGLContext setCurrentContext:gl]; paint.reset(); [EAGLContext setCurrentContext:nil]; }
     if (!why && frame == 0) why = @"Stopped before the first picture: nothing was saved.";

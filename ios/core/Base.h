@@ -68,6 +68,8 @@ public:
     const int size;
     /// Run by each thread as it starts: gives it the right priority.
     static std::function<void(bool calm)> begin;
+    /// True for a thread that does all of its frames' work itself: others are at other frames.
+    static bool &alone() { static thread_local bool a = false; return a; }
 private:
     void work();
     std::vector<std::thread> threads; std::mutex m, one; std::condition_variable go, done;

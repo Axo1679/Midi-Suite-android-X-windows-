@@ -20,6 +20,17 @@ private:
     }
 };
 struct SynthPart; class Effects;
+/// Which keys sounded last, how loud and when. A softer note of a key that has just been heard louder is its echo: many songs are given their reverb that way, by soft copies of the tune in other tracks. (none is louder than the
+/// one before, and there are eight at most, so the many notes of a picture bring only a few on each key)
+class Echo {
+    enum { LONG = 2000, APART = 50, MANY = 8 }; int64_t at[128]; int own[128], vel[128], n[128];      // (own: how loud the note itself was; vel: the last echo; n: how many since)
+public:
+    Echo() { clear(); }
+    void clear() { for (int i = 0; i < 128; i++) { at[i] = -LONG; own[i] = vel[i] = n[i] = 0; } }
+    void heard(int key, int v, int64_t ms) { if (v * 2 < own[key] && ms - at[key] < LONG / 2) return; at[key] = ms; own[key] = vel[key] = v; n[key] = 0; }      // (a much softer one in between changes nothing)
+    /// Whether a note is one; then it counts as heard.
+    bool is(int key, int v, int64_t ms) { const int64_t d = ms - at[key]; if (v < 2 || v >= own[key] || n[key] >= MANY || d < 0 || d >= LONG || (d >= APART ? v > vel[key] : v * 20 > vel[key] * 17)) return false; at[key] = ms; vel[key] = v; n[key]++; return true; }
+};
 
 class Synth {
 public:
@@ -37,6 +48,8 @@ public:
     int voices() const { return sounding; }
     double load() const { return load_; }
     const int rate;
+    /// Every note goes in, however many there are: nothing is to be left out of the sound. For the thread that calls render.
+    bool every = false;
     /// Whether the graphics chip makes the sound.
     bool onGpu() const { return gpu && !gpu->broken; }
 private:
@@ -44,6 +57,6 @@ private:
     SynthSettings set, next; std::mutex m; std::atomic<bool> changed{false}; std::shared_ptr<FontList> newFonts; void take();
     /// The notes a part took in the last second, by millisecond.
     struct Taken { int ms[1000] = {}; int all = 0; int64_t at = -1; };
-    std::vector<Taken> took; std::vector<int> missed; int64_t frame = 0; bool takes(int m, int64_t at, int limit); void forget();      // (missed: by channel and key, notes left out whose ends are still to come)
+    std::vector<Taken> took; std::vector<int> missed; int64_t frame = 0; Echo echo; bool takes(int m, int64_t at, int limit); int thin(int n); void forget(); std::vector<int> ons, over, rest, loud;      // (missed: by channel and key, notes left out whose ends are still to come)
     std::vector<int> at_, msg_; int limitNow; std::atomic<double> load_{0}; std::atomic<int> sounding{0};
 };

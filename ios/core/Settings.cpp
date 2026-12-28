@@ -5,7 +5,7 @@ void Settings::synthDefaults() {
     const int cores = (int)std::thread::hardware_concurrency(); const bool gpu = synth.gpu; synth = SynthSettings(); synth.gpu = gpu; synth.voices = cores >= 6 ? 1000 : 500; synth.threads = cores >= 6 ? 4 : cores >= 3 ? 2 : 1; sinc = preload = false; autoLoad = true; sincPoints = 8; knob = 1;
 }
 void Settings::playerDefaults() {
-    Settings d; d.synth = synth; d.synth.gpu = false; d.sinc = sinc; d.preload = preload; d.autoLoad = autoLoad; d.sincPoints = sincPoints; d.knob = knob; d.volume = volume; d.mute = mute; d.trail.on = trail.on; d.graphs.on = graphs.on; d.view.keyboard = view.keyboard; d.view.noteSpeed = view.noteSpeed; *this = d;
+    Settings d; d.synth = synth; d.synth.gpu = false; d.sinc = sinc; d.preload = preload; d.autoLoad = autoLoad; d.sincPoints = sincPoints; d.knob = knob; d.volume = volume; d.mute = mute; d.trail.on = trail.on; d.both = both; d.over = over; d.graphs.on = graphs.on; d.view.keyboard = view.keyboard; d.view.noteSpeed = view.noteSpeed; *this = d;
 }
 namespace {
 struct Save {
@@ -39,8 +39,8 @@ void Settings::fix() {
 }
 std::string decimal(double v, int most) { char b[64]; snprintf(b, sizeof b, "%.*f", most, v); std::string s = b; if (most > 0) { while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); } return s == "-0" ? "0" : s; }
 
-const char *const Stats::LABELS[LINES] = { "Time:", "FPS:", "Tempo:", "Notes:", "NPS:", "Max NPS:", "Polyphony:", "Max Poly:", "CC events:", "Audio buffer:", "Degraded:", "Voices:", "Synth load:", "GPU load:" };
-const char *const Stats::NAMES[LINES] = { "Time", "Frame rate", "Tempo (BPM)", "Notes passed", "NPS", "Max NPS (so far)", "Polyphony", "Max Poly (so far)", "CC events passed", "Audio buffer", "Degraded", "Synth voices", "Synth load", "GPU load" };
+const char *const Stats::LABELS[LINES] = { "Time:", "FPS:", "Tempo:", "Notes:", "NPS:", "Max NPS:", "Polyphony:", "Max Poly:", "CC events:", "Audio buffer:", "Degraded:", "Voices:", "Synth load:", "GPU load:", "Device heat:" };
+const char *const Stats::NAMES[LINES] = { "Time", "Frame rate", "Tempo (BPM)", "Notes passed", "NPS", "Max NPS (so far)", "Polyphony", "Max Poly (so far)", "CC events passed", "Audio buffer", "Degraded", "Synth voices", "Synth load", "GPU load", "Device heat" };
 std::string Stats::clock(int64_t us) { char b[48]; const bool less = us < 0; us = std::llabs(us); snprintf(b, sizeof b, "%s%lld:%04.1f", less ? "-" : "", (long long)(us / 60000000), (double)(us % 60000000 / 100000) / 10.0); return b; }
 void Stats::values(std::string *v, const Song &s, int64_t t, double fps) {
     char b[48]; v[0] = clock(t) + " / " + clock(s.totalUs); snprintf(b, sizeof b, "%.1f", fps); v[1] = b; snprintf(b, sizeof b, "%.2f BPM", 60000000.0 / s.tempoAt(t)); v[2] = b;
@@ -49,7 +49,7 @@ void Stats::values(std::string *v, const Song &s, int64_t t, double fps) {
 void Stats::graphs(Graphs &g, const Settings &s, const Song &song, int64_t time, int w, int h, float density) {
     // (after the statistics box in the same corner, or in the other one where they would meet)
     const bool by = s.graphs.corner == s.statCorner || ((s.graphs.corner & 2) == (s.statCorner & 2) && s.graphs.cx * h / 1080.f + 15 * s.statPx * density > w);
-    g.build(s.graphs, song, time, w, h, s.view.keyboard && !s.trail.on ? h * 0.74f : (float)h, by ? high(s, density) : 0, 9 * density, s.statBack);
+    g.build(s.graphs, song, time, w, h, h * (1 - std::max(Both::keys(s, true), Both::keys(s, false))), by ? high(s, density) : 0, 9 * density, s.statBack);
 }
 static const double S = 160.0 / 90, MID = 0.06, SLOW = MID * std::pow(10 / MID, S), FAST = MID * std::pow(0.005 / MID, S);
 double Speeds::speed(int p) { const double t = p / 500.0; return (t <= 1 ? 5 + 95 * t : 100 + 169 * (t - 1)) / 100; }

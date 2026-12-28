@@ -27,12 +27,21 @@ struct Quads {
 };
 struct ViewSettings {
     enum { ALL88, SONG, CUSTOM, ALL128 };
-    int keys = ALL128, firstKey = 21, lastKey = 108; bool clean = true, lines = true, keyboard = true, flat = false, loopColors = false;
+    int keys = ALL128, firstKey = 21, lastKey = 108; bool clean = true, lines = true, keyboard = true, flat = false, loopColors = false, ticks = false;       // (ticks: notes move with the song's beats and not with its time)
     int background = 0x303030, bar = 0x980A0D; std::vector<int> colors = Tint::palette(16); double noteSpeed = 0.06;
-    template <class F> void each(F f) { f("keys", keys); f("firstKey", firstKey); f("lastKey", lastKey); f("clean", clean); f("lines", lines); f("keyboard", keyboard); f("flat", flat); f("loop", loopColors); f("bkg", background); f("bar", bar); f("colors", colors); f("noteSpeed", noteSpeed); }
+    template <class F> void each(F f) { f("keys", keys); f("firstKey", firstKey); f("lastKey", lastKey); f("clean", clean); f("lines", lines); f("keyboard", keyboard); f("flat", flat); f("loop", loopColors); f("ticks", ticks); f("bkg", background); f("bar", bar); f("colors", colors); f("noteSpeed", noteSpeed); }
 };
 /// A colour (its opacity in the highest bits, the rest times that) lighter by f 256ths, or darker below 0.
 inline uint32_t shade(uint32_t c, int f) { const int a = (int)(c >> 24); uint32_t o = c & 0xFF000000u; for (int s = 0; s < 24; s += 8) { const int v = (int)(c >> s & 255); o |= (uint32_t)(f > 0 ? v + ((a - v) * f >> 8) : v * (256 + f) >> 8) << s; } return o; }
+/// Tick based note timing: a song's time measured by its beats, so that a beat is always as long on the screen and the notes go faster where the tempo does. It is given in microseconds too, such that both
+/// are the same at the tempo the song is in for longest.
+struct Beat {
+    /// Null where it comes to the same as the time itself: one tempo, or none.
+    static std::shared_ptr<const Beat> of(const std::shared_ptr<Song> &s);
+    /// Where that time of the song is, measured in beats; and the time that lies there.
+    int64_t at(int64_t us) const; int64_t back(double v) const;
+    const Song *s = nullptr; double base = 1; int first = 0;
+};
 /// Threads that share out a frame's work, and into how many parts it is cut (some keys have more notes than others).
 Crew &drawers();
 const int PARTS = 12;
@@ -44,6 +53,8 @@ public:
     void build(Quads &q, const ViewSettings &v, int width, int height, int unit, int64_t timeUs);
     /// A colour for each of the notes'.
     const std::vector<Tint> &tints(const ViewSettings &v);
+    /// The song's beats where the notes are to move by them, or null.
+    const Beat *beat(const ViewSettings &v) { if (!v.ticks) return nullptr; if (!asked) { beats = Beat::of(song); asked = true; } return beats.get(); }
     /// Counts how often those have changed.
     int painted = 0;
     /// How glossy the notes look, 0 to 1.
@@ -52,6 +63,8 @@ public:
     // (for Sparks, as they were in the last picture)
     int firstKey() const { return startNote; } int lastKey() const { return endNote; } float whiteWidth() const { return wcx; } float keyLine() const { return ny + ncy; } float above() const { return ncy; } float left(int k) const { return noteX(k); } float wide(int k) const; const Tint *sounding(int k) const { return lit[k]; }
 private:
+    std::shared_ptr<const Beat> beats; bool asked = false; const Beat *by = nullptr; std::vector<int64_t> rowAt; int64_t until = 0;      // (by: with tick based timing. rowAt: when each row of the picture begins then; until: when the picture's upper end is)
+    int64_t at(int t) const { const int64_t us = t * (int64_t)song->unit; return by ? by->at(us) : us; }        // (where a note's start or end lies, in microseconds of time or of beats)
     struct Share { Quads q; std::vector<int> gap; std::vector<notes::Seen> found; notes::Sight see; };
     void globals(const ViewSettings &v, int64_t t); void background(Quads &q); void measures(Quads &q); void notes(Share &x, int k); void keys(Quads &q); void keysFlat(Quads &q); float noteX(int k) const;
     std::shared_ptr<Song> song; std::vector<Tint> tint; std::vector<int> tintsFor; bool tintsLoop = false; Tint bkg, red; int bkgFor = -1, redFor = -1;

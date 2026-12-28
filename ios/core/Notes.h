@@ -32,6 +32,9 @@ struct At { void *p; }; }
 inline void *operator new(size_t, notes::At a) noexcept { return a.p; }
 namespace notes {
 template <class T> static inline void new_(T &x) { ::new (At{ &x }) T(); }
+/// A new one in memory of its own; null: there is none.
+template <class T> static T *made() { void *p = take(sizeof(T)); return p ? ::new (At{ p }) T() : nullptr; }
+template <class T> static void gone(T *p) { if (p) { p->~T(); give(p); } }
 template <class T> static inline void clear(T *p, size_t n) { __builtin_memset((void *)p, 0, n * sizeof(T)); }
 struct Lock { u32 v = 0; void in() { while (__atomic_exchange_n(&v, 1u, __ATOMIC_ACQUIRE)) rest(); } void out() { __atomic_store_n(&v, 0u, __ATOMIC_RELEASE); } };
 
@@ -200,7 +203,9 @@ struct Score {
     }
     i64 binOf(i64 us) const { return least<i64>(bins - 1, us / bin); }
     /// Moves notes from memory to the page file until no more than that is held, where the system is short of memory. Nobody may be looking at them meanwhile. age: how often that was done.
-    bool spill(i64 keep, const char *folder); u32 age = 0;
+    /// To give memory back while the song is in use, in three steps: copies notes to the page file until no more than keep stay (nobody has to wait; stop ends it); then, while nobody looks at them, they are taken from there (the short part);
+    /// and what they took in memory is given back. Null: there is nothing to do, or it can't be done.
+    struct Moved { u64 *at = nullptr; i64 end = 0, less = 0; }; Moved copy(i64 keep, const char *folder, const bool &stop); void swap(Moved &m); void drop(Moved &m); u32 age = 0;
 };
 
 // ------------------------------------------------------------------ reading the file
@@ -734,16 +739,21 @@ inline void Pages::less(i64 bytes) {
     lock.in(); put(slots, (int)least<i64>(slots, bytes / (CHUNK * 8))); for (int i = slots; i < most_; i++) { Slot &x = slot[i]; i32 none = 0; if (!x.w || !__atomic_compare_exchange_n(&x.pins, &none, -1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue; if (x.chunk >= 0) put(where[x.chunk], 0u); x.chunk = -1; give(x.w); x.w = nullptr; put(x.pins, 0); } lock.out();
 }
 
-inline bool Score::spill(i64 keep, const char *folder) {
-    if (held <= keep) return false;
-    if (file == -1 && (file = diskTemp(folder)) == -1) return false;
-    i64 moved = 0; for (i64 i = chunks - 1; i >= 0 && held > keep; i--) {
-        const u64 p = table[i]; if (!p || p & 1) continue; if (!(moved++ & 63) && diskLeft(folder) < 200 << 20) break;
-        if (!diskWrite(file, paged, (const void *)p, (i64)size(i) * 8)) break; table[i] = (u64)paged << 1 | 1; paged += CHUNK * 8; held -= (i64)size(i) * 8; give((void *)p);
+inline Score::Moved Score::copy(i64 keep, const char *folder, const bool &stop) {
+    Moved m; if (held <= keep || !chunks || (file == -1 && (file = diskTemp(folder)) == -1)) return m;
+    u64 *at = (u64 *)take((size_t)chunks * 8); if (!at) return m;
+    clear(at, (size_t)chunks); m.end = paged; i64 moved = 0; for (i64 i = chunks - 1; i >= 0 && held - m.less > keep; i--) {
+        const u64 p = table[i]; if (!p || p & 1) continue; if (get(stop) || (!(moved++ & 63) && diskLeft(folder) < 200 << 20)) break;
+        if (!diskWrite(file, m.end, (const void *)p, (i64)size(i) * 8)) break; at[i] = (u64)m.end << 1 | 1; m.end += CHUNK * 8; m.less += (i64)size(i) * 8;
     }
-    if (!moved) return false;
-    age++; i64 was = (i64)pages.most_ * CHUNK * 8; if (!was) was = 32 << 20; pages.~Pages(); ::new (At{ &pages }) Pages(); pages.make(this, was); return true;
+    if (!m.less || get(stop)) { give(at); return Moved(); } m.at = at; return m;
 }
+/// (from here on at has what is to be given back)
+inline void Score::swap(Moved &m) {
+    for (i64 i = 0; i < chunks; i++) if (m.at[i]) { const u64 p = table[i]; table[i] = m.at[i]; m.at[i] = p; } put(paged, m.end); put(held, held - m.less);
+    age++; i64 was = (i64)pages.most_ * CHUNK * 8; if (!was) was = 32 << 20; pages.~Pages(); ::new (At{ &pages }) Pages(); pages.make(this, was);
+}
+inline void Score::drop(Moved &m) { if (m.at) for (i64 i = 0; i < chunks; i++) if (m.at[i]) give((void *)m.at[i]); give(m.at); m.at = nullptr; }
 
 // ------------------------------------------------------------------ looking at the notes
 
@@ -889,14 +899,11 @@ struct Feed : Source {
     }
     ~Feed() { give(tape); give(q); give(buffer); }
     /// To the first event at us or later.
-    void seek(i64 us) {
-        const i64 unit = s->clock.unit, want = us <= 0 ? 0 : (us + unit - 1) / unit, from = s->clock.tick(want); i64 lo = 0, hi = s->marks.n; while (lo < hi) { const i64 m = (lo + hi) / 2; if (s->marks.a[m].tick < from) lo = m + 1; else hi = m; }      // (the last mark before: events of its own tick may come just before it)
-        n = 0; for (i32 &v : set) v = -1; const Mark *m = lo ? &s->marks.a[lo - 1] : nullptr; if (m) for (int i = 0; i < m->sets; i++) set[m->set[i * 2]] = (i32)m->set[i * 2 + 1];
-        for (int i = 0; i < s->tracks; i++) {
-            Tape &k = tape[i]; const Score::Span &z = s->span[i]; const u32 *o = m ? m->at + i * 3 : nullptr; if (o && (o[0] & o[1] & o[2]) == ~0u) continue;
-            if (o) { start(k, z.from + (i64)((u64)o[0] | (u64)(o[1] & 255) << 32), z.to, m->tick + (i64)((u64)o[2] << 16 | o[1] >> 16), (int)(o[1] >> 8 & 255)); fill(k); if (k.p < k.e) q[n++] = i; } else { start(k, z.from, z.to, 0, 0); if (delta(k)) q[n++] = i; }
-        }
-        for (int i = n / 2 - 1; i >= 0; i--) down(i); tick = -1; part = 0; more = true; msg = 0; next(); while (more && time < want) next();
+    void seek(i64 us) { const i64 want = begin(us); for (int i = n / 2 - 1; i >= 0; i--) down(i); tick = -1; part = 0; more = true; msg = 0; next(); while (more && time < want) next(); }
+    /// The same, each track for itself: q has those that go on, and only tape, event and delta are used from there.
+    void place(i64 us) {
+        const i64 from = s->clock.tick(begin(us)); more = false; msg = 0;
+        for (int i = 0; i < n; ) { Tape &k = tape[q[i]]; int st, d1, d2; bool on = true; while (on && k.tick < from) { event(k, st, d1, d2); on = delta(k); } if (on) i++; else q[i] = q[--n]; }
     }
     void next() {
         if (msg) { const u32 ty = msg & 0xF0; if (ty >= 0xB0) set[(msg & 15) * 131 + (ty == 0xB0 ? msg >> 8 & 127 : ty == 0xC0 ? 128 : ty == 0xD0 ? 129 : 130)] = (i32)msg; }
@@ -906,8 +913,19 @@ struct Feed : Source {
         }
         more = false; msg = 0;
     }
+    Tape *tape = nullptr; int *q = nullptr, n = 0;
 private:
-    const Score *s = nullptr; Tape *tape = nullptr; int *q = nullptr, n = 0, part = 0; u8 *buffer = nullptr; i64 tick = -1;       // (q: the tracks as a heap, by when their next event is, then by number)
+    const Score *s = nullptr; int part = 0; u8 *buffer = nullptr; i64 tick = -1;       // (q: the tracks as a heap, by when their next event is, then by number)
+    /// The tracks from the last mark before us on, in no order. Gives the time in the song's units.
+    i64 begin(i64 us) {
+        const i64 unit = s->clock.unit, want = us <= 0 ? 0 : (us + unit - 1) / unit, from = s->clock.tick(want); i64 lo = 0, hi = s->marks.n; while (lo < hi) { const i64 m = (lo + hi) / 2; if (s->marks.a[m].tick < from) lo = m + 1; else hi = m; }      // (the last mark before: events of its own tick may come just before it)
+        n = 0; for (i32 &v : set) v = -1; const Mark *m = lo ? &s->marks.a[lo - 1] : nullptr; if (m) for (int i = 0; i < m->sets; i++) set[m->set[i * 2]] = (i32)m->set[i * 2 + 1];
+        for (int i = 0; i < s->tracks; i++) {
+            Tape &k = tape[i]; const Score::Span &z = s->span[i]; const u32 *o = m ? m->at + i * 3 : nullptr; if (o && (o[0] & o[1] & o[2]) == ~0u) continue;
+            if (o) { start(k, z.from + (i64)((u64)o[0] | (u64)(o[1] & 255) << 32), z.to, m->tick + (i64)((u64)o[2] << 16 | o[1] >> 16), (int)(o[1] >> 8 & 255)); fill(k); if (k.p < k.e) q[n++] = i; } else { start(k, z.from, z.to, 0, 0); if (delta(k)) q[n++] = i; }
+        }
+        return want;
+    }
     bool later(int a, int b) const { const i64 x = tape[a].tick, y = tape[b].tick; return x != y ? x > y : a > b; }
     void down(int i) { const int v = q[i]; while (true) { int c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && later(q[c], q[c + 1])) c++; if (!later(v, q[c])) break; q[i] = q[c]; i = c; } q[i] = v; }
 };

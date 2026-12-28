@@ -90,4 +90,8 @@ void Song::fetch() {
     all.pages.make(&all, std::max<int64_t>(8 << 20, std::min<int64_t>(96 << 20, memory / 8)));
     fetcher = std::thread([this] { if (Crew::begin) Crew::begin(true); while (!notes::get(over)) { const int64_t us = eye, span = reach; if (span > 0) { const auto at = [&](int64_t t) { return (int32_t)std::max<int64_t>(-1, std::min<int64_t>(INT32_MAX, t / unit)); }; all.pages.ahead(at(us), at(us + span + 3000000), over); } usleep(30000); } });
 }
-void Song::less() { all.pages.less(16 << 20); if (all.held < 64 << 20) return; rest(); { std::unique_lock<std::shared_mutex> l(looking); all.spill(all.held / 2, tmp.c_str()); } fetch(); }
+void Song::less() {
+    all.pages.less(16 << 20); if (notes::get(all.held) < 64 << 20 || moving.exchange(true)) return;        // (another is at it already)
+    notes::Score::Moved m = all.copy(all.held / 2, tmp.c_str(), over);      // (all others go on meanwhile; only then they wait, for a moment)
+    if (m.at) { rest(); { std::unique_lock<std::shared_mutex> l(looking); all.swap(m); } all.drop(m); fetch(); } moving = false;
+}

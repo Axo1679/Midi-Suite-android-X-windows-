@@ -58,7 +58,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 }
 /// SSAA as set, but less while playing where frames come too late: tried again when that may have changed.
 - (int)smooth {
-    const int want = S.trail.on ? S.ssTrail : S.ssPfa; const int64_t key = ((int64_t)_w << 32) + _h * 100 + want + (S.trail.on ? 10 : 0); if (key != _was) { _was = key; _ease = _slow = _good = 0; }
+    const int want = Both::samples(S); const int64_t key = ((int64_t)_w << 32) + _h * 100 + want + (S.trail.on ? 10 : 0) + Both::way(S) * 20; if (key != _was) { _was = key; _ease = _slow = _good = 0; }
     if (!_running) return want;
     _ease = MIN(_ease, want - 1); return want - _ease;
 }
@@ -160,6 +160,9 @@ static const int MOST[2] = { 24, 100 };
     switch (_kind) {
         case 9: [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(c - u, c + u * 0.2, u * 0.8, u * 0.8)] fill]; box(c - u * 0.38, c - u, c - u * 0.18, c + u * 0.6); box(c - u * 0.38, c - u, c + u * 0.1, c - u * 0.65);        // (a note, and up and down)
             line({ c + u * 0.35, c - u * 0.15, c + u * 1.05, c - u * 0.15, c + u * 0.7, c - u * 0.8 }); [p closePath]; line({ c + u * 0.35, c + u * 0.15, c + u * 1.05, c + u * 0.15, c + u * 0.7, c + u * 0.8 }); [p closePath]; break;
+        case 10: {      // (two pictures side by side: notes that fall, and notes that run away)
+            line({ c - u * 1.1, c - u * 0.8, c + u * 1.1, c - u * 0.8, c + u * 1.1, c + u * 0.8, c - u * 1.1, c + u * 0.8 }); [p closePath]; line({ c, c - u * 0.8, c, c + u * 0.8 }); line({ c + u * 0.25, c + u * 0.45, c + u * 0.42, c - u * 0.4, c + u * 0.68, c - u * 0.4, c + u * 0.85, c + u * 0.45 }); p.lineWidth = 1.6; [p stroke];
+            box(c - u * 0.85, c - u * 0.5, c - u * 0.62, c + u * 0.1); box(c - u * 0.45, c - u * 0.1, c - u * 0.22, c + u * 0.5); return; }
         case 0: line({ c - u * 0.7, c - u, c - u * 0.7, c + u, c + u, c }); [p closePath]; break;
         case 1: box(c - u * 0.8, c - u, c - u * 0.2, c + u); box(c + u * 0.2, c - u, c + u * 0.8, c + u); return;
         case 2: box(c - u * 0.85, c - u * 0.85, c + u * 0.85, c + u * 0.85); return;
@@ -208,7 +211,7 @@ void loadPhoto(Painter &p) {
 @interface Screen () <UIDocumentPickerDelegate, UIGestureRecognizerDelegate, UINavigationControllerDelegate, UIImagePickerControllerDelegate>
 @end
 @implementation Screen {
-    Picture *_picture; Words *_box, *_plots; UIView *_main; Column *_tools; Flow *_flow; Row *_menus; Icon *_play, *_pause, *_mute, *_deep, *_solid, *_graphs, *_tones; Bar *_vol, *_speed, *_notes, *_pos; Num *_speedBox, *_notesBox; PrefsPage *_prefs; Cover *_loading; UILabel *_loadText; LoadPic *_loadPic; UIView *_panel; CGFloat _over; NSTimer *_timer; UIView *_top;
+    Picture *_picture; Words *_box, *_plots; UIView *_main; Column *_tools; Flow *_flow; Row *_menus; Icon *_play, *_pause, *_mute, *_twin, *_deep, *_solid, *_graphs, *_tones; Bar *_vol, *_speed, *_notes, *_pos; Num *_speedBox, *_notesBox; PrefsPage *_prefs; Cover *_loading; UILabel *_loadText; LoadPic *_loadPic; UIView *_panel; CGFloat _over; NSTimer *_timer; UIView *_top;
     std::shared_ptr<Song> _song; std::unique_ptr<Player> _player; std::unique_ptr<Output> _out; std::string _stat[Stats::LINES]; double _rate, _plotted, _waitFrom, _told; BOOL _start; BOOL _full, _forFonts; std::atomic<int> _load; std::shared_ptr<std::atomic<bool>> _stop; NSFileCoordinator *_waiting; std::unique_ptr<Player> _tryPlayer; std::unique_ptr<Output> _tryOut; int _tries;
 }
 - (void)viewDidLoad {
@@ -239,7 +242,7 @@ void loadPhoto(Painter &p) {
     _speedBox = [[Num alloc] initWith:100 low:5 high:1600 act:nil]; _speedBox.accessibilityLabel = @"Playback speed"; _speedBox.done = ^{ Screen *s = me; if (s) { const double v = s->_speedBox.text.doubleValue; [s setSpeed:v > 0 ? v / 100 : s->_rate]; } }; [r add:_speedBox width:76]; [f add:r width:0];
     r = [Row new]; [r add:text(@"Notes:") width:0]; _notes = [[Bar alloc] initWith:1000 value:Speeds::noteSlider(S.view.noteSpeed) name:@"Note speed" changed:^(int v) { S.view.noteSpeed = abs(v - 500) < 23 ? 0.06 : Speeds::note(v); Screen *s = me; [s numbers]; if (s) [s->_picture redraw]; }]; [r add:_notes width:150];
     _notesBox = [[Num alloc] initWith:1 low:0 high:1000 act:nil]; _notesBox.accessibilityLabel = @"Note speed"; _notesBox.done = ^{ Screen *s = me; if (s) { const double v = s->_notesBox.text.doubleValue; [s setNotes:v > 0 ? 0.06 / v : S.view.noteSpeed]; } }; [r add:_notesBox width:76]; [f add:r width:0];
-    _deep = [[Icon alloc] initWith:6 say:@"3D view (MIDITrail)" act:^{ S.trail.on = !S.trail.on; [me seen]; }]; [f add:_deep width:0]; _graphs = [[Icon alloc] initWith:7 say:@"Graphs" act:^{ S.graphs.on = !S.graphs.on; [me seen]; }]; _solid = [[Icon alloc] initWith:8 say:@"3D notes (MIDITrail)" act:^{ S.trail.box = !S.trail.on || !S.trail.box; S.trail.on = true; [me seen]; }]; [f add:_solid width:0]; [f add:_graphs width:0]; _tones = [[Icon alloc] initWith:9 say:@"Pitch and semitones" act:^{ [me pitch]; }]; [f add:_tones width:0];
+    _deep = [[Icon alloc] initWith:6 say:@"3D view (MIDITrail)" act:^{ [me command:203]; }]; [f add:_deep width:0]; _graphs = [[Icon alloc] initWith:7 say:@"Graphs" act:^{ S.graphs.on = !S.graphs.on; [me seen]; }]; _solid = [[Icon alloc] initWith:8 say:@"3D notes (MIDITrail)" act:^{ S.trail.box = !S.trail.on || !S.trail.box; if (!S.trail.on) S.both = false; S.trail.on = true; [me seen]; }]; [f add:_solid width:0]; _twin = [[Icon alloc] initWith:10 say:@"Both views (PFA and MIDITrail)" act:^{ [me both:Both::way(S) == Both::OFF over:S.over]; }]; [f add:_twin width:0]; [f add:_graphs width:0]; _tones = [[Icon alloc] initWith:9 say:@"Pitch and semitones" act:^{ [me pitch]; }]; [f add:_tones width:0];
     _tools = [Column new]; _tools.pad = UIEdgeInsetsMake(0, 8, 0, 8); [_tools add:f top:0]; _pos = [[Bar alloc] initWith:10000 value:0 name:@"Position" changed:nil];
     _pos.released = ^(int v) { Screen *s = me; if (s && s->_player) { Player &p = *s->_player; p.seek(p.startUs() + (int64_t)((p.endUs() - p.startUs()) * (v / 10000.0))); [s shown]; } }; [_tools add:_pos top:0]; [_main addSubview:_tools];
     [_main addSubview:_picture]; [_main addSubview:_plots]; [_main addSubview:_box]; _panel = nil; if (S.glass) { _panel = glass(24); [_main insertSubview:_panel atIndex:0]; [_main sendSubviewToBack:_picture]; } [self.view insertSubview:_main atIndex:0]; [self numbers]; [self volume]; [self seen]; [self setNeedsStatusBarAppearanceUpdate];
@@ -271,8 +274,9 @@ void loadPhoto(Painter &p) {
     [_picture redraw]; _plots.hidden = !(S.graphs.on && _song); [self placePlots]; _box.hidden = !_song || !S.stats; if (_box.hidden) return;
     const int64_t t = _player ? _player->time() : 0; Stats::values(_stat, *_song, t, _picture.fps);
     if (_player) { _stat[9] = decimal(_player->bufferedSecs(), 1) + "/" + decimal(_player->ringSecs(), 0) + " s"; _stat[10] = std::to_string((int)lround(_player->degradedShare() * 100)) + "%"; _stat[11] = count(_player->voices()); _stat[12] = decimal(_player->load() * 100, 1) + (_player->onGpu() ? "% (GPU)" : "%"); _stat[13] = std::to_string((int)lround(_player->paused() ? 0 : _picture.gpu)) + "%"; }
+    if (@available(iOS 11.0, *)) { static const char *const H[] = { "Normal", "Warm", "Hot", "Very hot" }; const NSInteger i = NSProcessInfo.processInfo.thermalState; _stat[14] = H[MAX((NSInteger)0, MIN((NSInteger)3, i))]; } else _stat[14] = "not told";
     const CGFloat k = S.statPx / 15.0; UIFont *f = letters(15 * k); CGFloat most = 0; for (int i = 0; i < Stats::LINES; i++) if (S.stats >> i & 1) most = MAX(most, textWidth(@(Stats::LABELS[i]), f) + textWidth(ns(_stat[i]), f) + 12 * k);
-    const CGRect p = _picture.frame; const CGFloat w = MAX(156 * k, most + 12 * k), h = Stats::high(S, 1), keys = S.view.keyboard && !S.trail.on ? p.size.height * 0.26 : 0;
+    const CGRect p = _picture.frame; const CGFloat w = MAX(156 * k, most + 12 * k), h = Stats::high(S, 1), keys = p.size.height * Both::keys(S, S.statCorner & 1);
     _box.frame = CGRectMake(S.statCorner & 1 ? p.origin.x : CGRectGetMaxX(p) - w, S.statCorner & 2 ? CGRectGetMaxY(p) - keys - h : p.origin.y + _over, w, h); [_box setNeedsDisplay];
 }
 - (void)write:(NSString *)s x:(CGFloat)x y:(CGFloat)y font:(UIFont *)f color:(UIColor *)c shadow:(CGFloat)d { if (S.statShadow) [s drawAtPoint:CGPointMake(x + d, y + d) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: rgb(0x404040) }]; [s drawAtPoint:CGPointMake(x, y) withAttributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: c }]; }
@@ -344,7 +348,10 @@ void loadPhoto(Painter &p) {
     if (!Fonts::loading && !Fonts::now->playable()) tell(@"No SoundFont loaded", @"The song will be silent. Add an .sf2 or .sf2v2 file in OmniMIDI > Lists editor.");
 }
 - (void)limits { if (!_player) return; const int least = S.velFloor ? S.minVel : 0; const bool other = _player->minVelocity != least || _player->collapse != S.collapse || _player->arts.how != S.arts; _player->minVelocity = least; _player->arts.how = S.arts; _player->collapse = S.collapse; _player->degradeOn = S.prerender && S.degrade; _player->maxCpu = S.prerender ? 0 : S.synth.maxCpu; if (other) _player->refresh(); }
-- (void)seen { _deep.lit = S.trail.on; _solid.lit = S.trail.on && S.trail.box; _graphs.lit = S.graphs.on; [self toned]; [self.view setNeedsLayout]; [self shown]; }
+/// Both views at once, or the 3D view alone.
+- (void)both:(BOOL)on over:(BOOL)over { S.both = on; if (on) { S.trail.on = true; S.over = over; } [self viewed]; }
+- (void)viewed { [self seen]; if (_prefs && _prefs.now == 5) [_prefs tab:5]; }
+- (void)seen { _deep.lit = S.trail.on; _twin.lit = Both::way(S) != Both::OFF; _solid.lit = S.trail.on && S.trail.box; _graphs.lit = S.graphs.on; [self toned]; [self.view setNeedsLayout]; [self shown]; }
 - (void)toned { _tones.lit = S.synth.transpose != 0 || S.synth.cents != 0; }
 - (void)pitch {
     Column *c = [Column new]; __block Cover *v; UILabel *h = text(@"Pitch and semitones"); h.font = [UIFont boldSystemFontOfSize:17]; [c add:h top:0]; [c add:[[PitchView alloc] initWithScreen:self] top:10];
@@ -452,7 +459,7 @@ void loadPhoto(Painter &p) {
     switch (n) {
         case 0: a = _player ? @[ @"Play Song...", @"Play the demo song", @"Close File", @"Render Song to Video..." ] : @[ @"Play Song...", @"Play the demo song" ]; break;
         case 1: a = @[ @"Play/Pause", @"Stop", @"Skip Fwd", @"Skip Back", @"Faster Playback", @"Slower Playback", @"Reset", @"Faster Notes", @"Slower Notes", @"Volume Up", @"Volume Down", @"Mute", @"Semitone Up", @"Semitone Down", @"Pitch and Semitones..." ]; break;
-        case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit..." ]; break;
+        case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit...", tick(!S.view.ticks, @"Time based note timing"), tick(S.view.ticks, @"Tick based note timing"), tick(Both::way(S) == Both::SIDE, @"Both views, side by side"), tick(Both::way(S) == Both::OVER, @"Both views, one above the other") ]; break;
         case 3: a = @[ @"Preferences..." ]; break;
         default: [self about]; return;
     }
@@ -483,7 +490,7 @@ void loadPhoto(Painter &p) {
         case 107: [self setNotes:S.view.noteSpeed / 1.1]; break; case 108: [self setNotes:S.view.noteSpeed * 1.1]; break;
         case 109: S.volume = MIN(1, S.volume + 0.1); [self volume]; break; case 110: S.volume = MAX(0, S.volume - 0.1); [self volume]; break; case 111: S.mute = !S.mute; [self volume]; break; case 112: [self step:1]; break; case 113: [self step:-1]; break; case 114: [self pitch]; break;
         case 200: S.keepToolbar = !S.keepToolbar; [self.view setNeedsLayout]; break; case 201: S.view.keyboard = !S.view.keyboard; [self seen]; break; case 202: [self full:YES]; break;
-        case 203: S.trail.on = !S.trail.on; [self seen]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break;
+        case 203: S.both = false; S.trail.on = !S.trail.on; [self viewed]; break; case 211: case 212: [self both:Both::way(S) != c - 210 over:c == 212]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break; case 209: S.view.ticks = false; [self seen]; break; case 210: S.view.ticks = true; [self seen]; break;
         case 309: [self prefs:9]; break; case 909: S.synth.gpu = true; [self heard:YES]; [self prefs:9]; [_prefs compare]; break; case 910: S.cpuDraw = true; [self seen]; break; case 911: S.cpuDraw = false; S.trail.on = S.look.bloom = S.look.rays = true; [self seen]; break; case 912: [self prefs:10]; break; case 913: S.trail.on = false; S.look.preset(4); [self seen]; break; case 914: case 915: [self large:c == 914]; break;       // (909 to 915: for the test run)
         case 300: [self prefs:0]; break; case 301: [Home.now show:2 page:0]; break; case 302: [Home.now show:2 page:1]; break; case 400: [self about]; break;
         default: break;
@@ -501,12 +508,12 @@ void loadPhoto(Painter &p) {
 - (NSArray<UIKeyCommand *> *)keyCommands {
     if (Home.now.shown != 0 || _prefs || _loading || self.presentedViewController || _speedBox.isFirstResponder || _notesBox.isFirstResponder) return @[];
     struct K { NSString *key; UIKeyModifierFlags m; }; static const K keys[] = { { @"o", UIKeyModifierCommand }, { @"w", UIKeyModifierCommand }, { @" ", 0 }, { @".", 0 }, { UIKeyInputRightArrow, 0 }, { UIKeyInputLeftArrow, 0 }, { UIKeyInputDownArrow, 0 }, { UIKeyInputUpArrow, 0 }, { @"r", 0 }, { UIKeyInputDownArrow, UIKeyModifierShift }, { UIKeyInputUpArrow, UIKeyModifierShift },
-        { UIKeyInputUpArrow, UIKeyModifierAlternate }, { UIKeyInputDownArrow, UIKeyModifierAlternate }, { @"m", 0 }, { @"k", UIKeyModifierCommand }, { @"f", UIKeyModifierCommand }, { @"t", UIKeyModifierCommand }, { @"g", UIKeyModifierCommand }, { @"p", UIKeyModifierCommand }, { UIKeyInputUpArrow, UIKeyModifierCommand }, { UIKeyInputDownArrow, UIKeyModifierCommand } };
+        { UIKeyInputUpArrow, UIKeyModifierAlternate }, { UIKeyInputDownArrow, UIKeyModifierAlternate }, { @"m", 0 }, { @"k", UIKeyModifierCommand }, { @"f", UIKeyModifierCommand }, { @"t", UIKeyModifierCommand }, { @"g", UIKeyModifierCommand }, { @"b", UIKeyModifierCommand }, { @"p", UIKeyModifierCommand }, { UIKeyInputUpArrow, UIKeyModifierCommand }, { UIKeyInputDownArrow, UIKeyModifierCommand } };
     NSMutableArray *a = [NSMutableArray new]; for (const K &k : keys) { UIKeyCommand *c = [UIKeyCommand keyCommandWithInput:k.key modifierFlags:k.m action:@selector(key:)]; if (@available(iOS 15.0, *)) c.wantsPriorityOverSystemBehavior = YES; [a addObject:c]; } return a;
 }
 - (void)key:(UIKeyCommand *)k {
     NSString *s = k.input; const UIKeyModifierFlags m = k.modifierFlags; int c = -1;
-    if (m & UIKeyModifierCommand) { if ([s isEqualToString:@"f"]) { if (_song) [self full:!_full]; return; } c = [s isEqualToString:@"o"] ? 0 : [s isEqualToString:@"w"] ? 2 : [s isEqualToString:@"k"] ? 201 : [s isEqualToString:@"t"] ? 203 : [s isEqualToString:@"g"] ? 205 : [s isEqualToString:UIKeyInputUpArrow] ? 112 : [s isEqualToString:UIKeyInputDownArrow] ? 113 : 300; }
+    if (m & UIKeyModifierCommand) { if ([s isEqualToString:@"f"]) { if (_song) [self full:!_full]; return; } c = [s isEqualToString:@"o"] ? 0 : [s isEqualToString:@"w"] ? 2 : [s isEqualToString:@"k"] ? 201 : [s isEqualToString:@"t"] ? 203 : [s isEqualToString:@"g"] ? 205 : [s isEqualToString:@"b"] ? (S.over ? 212 : 211) : [s isEqualToString:UIKeyInputUpArrow] ? 112 : [s isEqualToString:UIKeyInputDownArrow] ? 113 : 300; }
     else if ([s isEqualToString:UIKeyInputDownArrow]) c = m & UIKeyModifierAlternate ? 110 : m & UIKeyModifierShift ? 107 : 104; else if ([s isEqualToString:UIKeyInputUpArrow]) c = m & UIKeyModifierAlternate ? 109 : m & UIKeyModifierShift ? 108 : 105;
     else c = [s isEqualToString:@" "] ? 100 : [s isEqualToString:@"."] ? 101 : [s isEqualToString:UIKeyInputRightArrow] ? 102 : [s isEqualToString:UIKeyInputLeftArrow] ? 103 : [s isEqualToString:@"r"] ? 106 : 111;
     [self command:c];

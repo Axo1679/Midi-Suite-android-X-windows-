@@ -39,9 +39,9 @@ public:
     /// Less memory: of the page file less is kept in memory, and half of the notes that are in memory go there too.
     void less();
     /// Held (shared) by whoever looks at the notes.
-    mutable std::shared_mutex looking;
+    mutable std::shared_mutex looking; std::atomic<bool> moving{ false };
 private:
-    friend class Events;
+    friend class Events; friend class Arts;
     void read(const Told &t); void fetch(); void rest();
     std::shared_ptr<File> file; std::vector<u8> whole; std::string tmp; mutable std::atomic<int64_t> eye{0}, reach{0}; std::thread fetcher; bool over = false;
 };

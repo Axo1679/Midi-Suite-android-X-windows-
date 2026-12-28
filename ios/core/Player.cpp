@@ -104,9 +104,9 @@ void Player::make() {
             behind = std::min(behind + 1, 8); us = due + (int64_t)((0.02 + 0.03 * behind) * 1e6 * sp); frac = 0; degraded = std::max(degraded.load(), std::min(1.0, 0.25 * behind));
             for (; ev.more(); ev.next()) { const int64_t t = ev.time * (int64_t)unit; if (t >= us) break; const int x = (int)ev.msg; if ((x & 0xF0) == 0x90 && (x >> 16) > 0) continue; if (arts.takes(ev.track, ev.msg, t / 1000)) add(0, x); }
         } else if (behind > 0 && bufferedSecs() > 0.3) behind = 0;
-        ease();
+        ease(); const bool every = synth.every = arts.how == Arts::OFF;
         const double len = N * 1e6 / rate * sp; const int64_t to = lead == 1 ? to0 : us + (int64_t)(len + frac);
-        const int cut = std::max(minVelocity.load(), (int)((degraded - 0.5) * 60)); const bool col = collapse || degraded > 0.3;       // (voices go first, notes only when that is not enough)
+        const int cut = every ? minVelocity.load() : std::max(minVelocity.load(), (int)((degraded - 0.5) * 60)); const bool col = collapse || (degraded > 0.3 && !every);       // (voices go first, notes only when that is not enough, and never where nothing is to be left out)
         for (; ev.more(); ev.next()) {
             const int64_t t = ev.time * (int64_t)unit; if (t >= to) break;
             const int x = (int)ev.msg;
