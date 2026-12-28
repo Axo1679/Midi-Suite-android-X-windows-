@@ -16,6 +16,8 @@ public:
     int used = 1, flatUsed = 1;      // (flatUsed: in the flat view)
     /// Where both views are shown, each has the anti-aliasing that it is set to, up to what is asked for; else both have that.
     bool own = true;
+    /// For devices that can't keep up. 0: all as it is set; 1: without the effects; 2 to 4: also drawn smaller than it is shown.
+    int lean = 0;
     /// How many pixels across there really are for one: used, or less where the graphics chip has no room for that many.
     double finer = 1; int most = 0;       // (most: a limit of our own to a picture's size, for tests)
     /// The same picture as frame, but off the screen: to have all ready, and for more pictures than the screen can show.
@@ -40,8 +42,8 @@ private:
     std::unique_ptr<Sparks> flying[2]; Sparks &sparks(int i, const std::shared_ptr<Song> &s); unsigned dotProg = 0; void dots(const Mesh &d, const float *m);
     struct Shine; std::shared_ptr<Shine> shine; void rays(Trail &t, const Settings &set, int w, int h); void blend(unsigned texture); void after(unsigned target, unsigned texture, int x, int y, int w, int h, const LookSettings &s);
     Soft hand; unsigned shown = 0, showProg = 0;
-    unsigned photo = 0, photoProg = 0, free_ = 0; std::vector<u8> row; int photoW = 0, photoH = 0; void behind(int w, int h, float light); void sheet(unsigned p, unsigned texture, float x, float y0, float y1);
-    struct Buf { int w = 0, h = 0; unsigned id = 0, texture = 0, depth = 0; bool make(int w, int h, bool deep = true); void free(); } spare, bigs[2], plains[2];      // (of each view; plain: the picture before what is done with the whole of it)
+    unsigned photo = 0, photoProg = 0, free_ = 0; std::vector<u8> row; int photoW = 0, photoH = 0; void behind(int w, int h, float light); void through(unsigned texture, float light); void sheet(unsigned p, unsigned texture, float x, float y0, float y1);
+    struct Buf { int w = 0, h = 0; unsigned id = 0, texture = 0, depth = 0; bool make(int w, int h, bool deep = true); void free(); } spare, under, low, bigs[2], plains[2];      // (of each view; plain: the picture before what is done with the whole of it)
     void quads(int w, int h, const Quads &q); void plots(int w, int h); void view(int me, unsigned target, int X, int Y, int w, int h, bool space, bool part, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, Early::Shot *early); void mean(int n, const Buf &big); void shrink(double f, const Buf &big); int room = 0; void trail(Trail &t, const Settings &set); void glow(Trail &t, float strength); void mesh(const Mesh &m, const float *camera, float strength, float fade = 0);
     unsigned program(const char *vertex, const char *fragment); std::vector<unsigned> programs;
     Quads q; std::vector<float> xy; std::vector<uint32_t> col; std::vector<uint16_t> idx; std::vector<float> uv; int limW = 0, limH = 0, lim = 0; unsigned prog, boxes[MOST + 1] = {}, solid, lit, ring;

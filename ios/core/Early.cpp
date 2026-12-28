@@ -7,7 +7,7 @@ void Early::Shot::make(const Settings &s, int W, int H, int N, int64_t t) {
     made = true;
 }
 Early::Early(std::shared_ptr<Song> song, const Settings &s, int w, int h, int n, int64_t frames, std::function<int64_t(int64_t)> at) : n(n), set(s), w(w), h(h), frames(frames), at(std::move(at)) {
-    const size_t many = (size_t)std::max(2, std::min(4, (int)std::thread::hardware_concurrency() / 2 - 1)); ready.assign(many, -1); for (size_t i = 0; i < many; i++) shots.emplace_back(new Shot(song));
+    const size_t many = (size_t)std::max(2, std::min(6, (int)std::thread::hardware_concurrency() - 2)); ready.assign(many, -1); for (size_t i = 0; i < many; i++) shots.emplace_back(new Shot(song));
     for (size_t i = 0; i < many; i++) threads.emplace_back([this, i] { work(i); });
 }
 Early::~Early() { { std::lock_guard<std::mutex> l(m); over = true; } go.notify_all(); for (std::thread &t : threads) t.join(); }

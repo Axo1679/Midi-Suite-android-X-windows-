@@ -36,9 +36,18 @@ void Painter::unseen(int w, int h, Scene *s, Trail *t, const Song *song, int64_t
     if (spare.w != w || spare.h != h) { spare.free(); if (!spare.make(w, h)) return; }
     frame(spare.id, w, h, s, t, song, time, density, set, ssaa); glFinish();
 }
-Painter::~Painter() { spare.free(); for (int i = 0; i < 2; i++) { bigs[i].free(); plains[i].free(); } glDeleteTextures(1, &ring); if (shown) glDeleteTextures(1, &shown); if (photo) glDeleteTextures(1, &photo); for (unsigned p : programs) glDeleteProgram(p); }
+Painter::~Painter() { spare.free(); under.free(); low.free(); for (int i = 0; i < 2; i++) { bigs[i].free(); plains[i].free(); } glDeleteTextures(1, &ring); if (shown) glDeleteTextures(1, &shown); if (photo) glDeleteTextures(1, &photo); for (unsigned p : programs) glDeleteProgram(p); }
 
 void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa, Early::Shot *early) {
+    if (lean > 0 && song) {
+        const float k = lean == 1 ? 1 : lean == 2 ? 0.75f : lean == 3 ? 0.6f : 0.5f; const int sw = std::max(16, (int)std::floor(w * k + 0.5f)), sh = std::max(16, (int)std::floor(h * k + 0.5f)), was = lean;
+        if (low.id && (k == 1 || low.w != sw || low.h != sh)) low.free(); if (k < 1 && !low.id) low.make(sw, sh);
+        Settings mine = set; mine.look.preset(0); mine.graphs.on = false; lean = -1;
+        try { if (low.id) frame(low.id, sw, sh, s, t, song, time, density, mine, 1); else frame(target, w, h, s, t, song, time, density, mine, 1); } catch (...) { lean = was; throw; }
+        lean = was; glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); if (low.id) through(low.texture, 1);
+        if (set.graphs.on) { Stats::graphs(graphs, set, *song, time, w, h, density); plots(w, h); } return;
+    }
+    if (lean == 0 && low.id) low.free();
     if (soft) {
         for (int i = 0; i < 2; i++) { bigs[i].free(); plains[i].free(); } hand.frame(w, h, s, t, song, time, density, set, ssaa, graphs, own); used = hand.used; finer = used; began = seconds();
         if (!showProg) showProg = program(THROUGH, "precision mediump float; varying highp vec2 t; uniform sampler2D photo; void main() { gl_FragColor = vec4(texture2D(photo, t).rgb, 1.0); }");
@@ -47,16 +56,22 @@ void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Son
         glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); sheet(showProg, shown, 1, 1, -1); return;
     }
     const int way = song && s && t ? Both::way(set) : +Both::OFF; used = 1; began = 0;
+    if (way != Both::FRONT) under.free();
     if (way == Both::OFF) { bigs[1].free(); plains[1].free(); view(0, target, 0, 0, w, h, song && set.trail.on && t, false, s, t, song, time, set, ssaa, early); }
     else {
-        const Both b(way, w, h); glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
-        view(1, target, b.flatX, h - b.flatY - b.h, b.w, b.h, false, true, s, t, song, time, set, own ? Both::samples(set, false, ssaa) : ssaa, early); view(0, target, b.deepX, h - b.deepY - b.h, b.w, b.h, true, true, s, t, song, time, set, own ? Both::samples(set, true, ssaa) : ssaa, early);
+        const Both b(way, w, h); unsigned on = target;
+        if (way == Both::FRONT) {     // (the flat view goes into a picture of its own, which the 3D one has behind it)
+            if (under.w != w || under.h != h) { under.free(); under.make(w, h); }
+            if (under.id) { on = under.id; glBindFramebuffer(GL_FRAMEBUFFER, on); glViewport(0, 0, w, h); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+        view(1, on, b.flatX, h - b.flatY - b.h, b.w, b.h, false, true, s, t, song, time, set, own ? Both::samples(set, false, ssaa) : ssaa, early); view(0, target, b.deepX, h - b.deepY - b.h, b.w, b.h, true, true, s, t, song, time, set, own ? Both::samples(set, true, ssaa) : ssaa, early);
     }
     if (song && set.graphs.on) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); Stats::graphs(graphs, set, *song, time, w, h, density); plots(w, h); }
 }
 /// One of the two views, w x h pixels of target from X, Y on (from its lower left corner). me: which buffers it has; part: target is black already, and holds the other view too.
 void Painter::view(int me, unsigned target, int X, int Y, int w, int h, bool space, bool part, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, Early::Shot *early) {
-    Buf &big = bigs[me], &plain = plains[me]; const unsigned end = target; int x0 = X, y0 = Y; bool more = song && set.look.after();
+    Buf &big = bigs[me], &plain = plains[me]; const unsigned end = target; int x0 = X, y0 = Y; bool more = song && set.look.after() && (space || Both::way(set) != Both::FRONT);        // (what is done with the whole picture is done once)
     if (more) { if (plain.w != w || plain.h != h) { plain.free(); more = plain.make(w, h); } if (more) { target = plain.id; x0 = y0 = 0; } } else plain.free();
     int n = 1, W = w, H = h;
     if (song) for (n = std::max(1, std::min(+MOST, ssaa)); n > 1; n--) {
@@ -73,7 +88,7 @@ void Painter::view(int me, unsigned target, int X, int Y, int w, int h, bool spa
     glBindFramebuffer(GL_FRAMEBUFFER, n > 1 ? big.id : target); if (n > 1) x0 = y0 = 0;
     glViewport(x0, y0, W, H); if (!part || n > 1 || more) { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }       // (else it is black already, and the other view may be beside it)
     if (song) {
-        if (space) { behind(w, h, (float)set.trail.picLight / 100); if (set.look.rays && shine) blend(0); trail(*t, set); if (set.look.sparks) { Sparks &f = e ? e->sparks : sparks(0, t->from()); if (!e) f.deep(*t, s->tints(set.view), set.look, time); dots(f.dots, t->camera); } }
+        if (space) { behind(w, h, (float)(part && under.id ? set.trail.pfaLight : set.trail.picLight) / 100); if (set.look.rays && shine) blend(0); trail(*t, set); if (set.look.sparks) { Sparks &f = e ? e->sparks : sparks(0, t->from()); if (!e) f.deep(*t, s->tints(set.view), set.look, time); dots(f.dots, t->camera); } }
         else if (s) { s->gloss = set.look.shine(); if (!e) s->build(q, set.view, w * n, h * n, n, time); if (!part) began = seconds(); quads(w * n, h * n, e ? e->q : q); if (set.look.sparks || set.look.keys) { Sparks &f = e ? e->flat : sparks(1, s->from()); if (!e) f.flat(*s, set.view, set.look, time); const float m[] = { 2.f / (w * n), 0, 0, 0, 0, -2.f / (h * n), 0, 0, 0, 0, 1, 0, -1, 1, 0, 1 }; dots(f.dots, m); } }
     }
     if (n > 1) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(more ? 0 : X, more ? 0 : Y, w, h); if (W == w * n && H == h * n) mean(n, big); else shrink((double)W / w, big); }
@@ -152,8 +167,12 @@ void Painter::sheet(unsigned p, unsigned texture, float x, float y0, float y1) {
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, idx.data()); glDisableVertexAttribArray(POS); glDisableVertexAttribArray(UV);
 }
 /// The user's picture, as large as it takes to fill the frame.
+void Painter::through(unsigned texture, float light) {
+    if (!photoProg) photoProg = program(THROUGH, "precision mediump float; varying highp vec2 t; uniform sampler2D photo; uniform float light; void main() { gl_FragColor = vec4(texture2D(photo, t).rgb * light, 1.0); }");
+    glUseProgram(photoProg); glUniform1f(glGetUniformLocation(photoProg, "light"), light); sheet(photoProg, texture, 1, -1, 1);
+}
 void Painter::behind(int w, int h, float light) {
-    if (!photo) return;
+    if (under.id) { through(under.texture, light); return; } if (!photo) return;
     if (!photoProg) photoProg = program(THROUGH, "precision mediump float; varying highp vec2 t; uniform sampler2D photo; uniform float light; void main() { gl_FragColor = vec4(texture2D(photo, t).rgb * light, 1.0); }");
     const float a = photoW * (float)h / (photoH * (float)w), y = std::max(1.f, 1 / a); glUseProgram(photoProg); glUniform1f(glGetUniformLocation(photoProg, "light"), light); sheet(photoProg, photo, std::max(1.f, a), y, -y);
 }

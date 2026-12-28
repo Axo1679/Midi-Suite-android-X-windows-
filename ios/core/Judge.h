@@ -22,8 +22,8 @@ struct Judge {
         if (ty == 0x80 || v == 0) { if (!x.gone || !x.gone[place]) return true; x.gone[place]--; return false; }
         if (mode == OFF) { fresh = true; return true; }
         const i64 w = ms / WIDE; if (fresh || w != now || mode != judged) enter(w, mode);
-        const int i = heard && x.slot ? x.slot[ch * 9 + (v >> 4)] : 0; if (i && v > 1 && slots.a[i].echo) return true;
-        const bool art = (all > 1800 && (v <= 1 || (heard && (float)v < loud * (mode == STRONG ? 0.25f : 0.1f)))) || (i && slots.a[i].out);
+        const u8 say = heard ? x.say[ch << 3 | v >> 4] : 0; if (say == PLAY && v > 1) return true;
+        const bool art = v < low || say == DROP;
         if (!art) return true;
         if (!x.gone) { x.gone = (u16 *)take(2048 * 2); if (!x.gone) return true; for (int i = 0; i < 2048; i++) x.gone[i] = 0; }
         if (x.gone[place] == 65535) return true;
@@ -36,9 +36,9 @@ private:
     /// What one slot has in a window. hits: how many times notes begin; keys: how many keys, by those times; wall: how many of these are in rows of six and more; walls: how many times there is such a row; key: which keys; pc: of each note of the scale.
     struct Win { i64 w = -1; int n = 0, sum = 0, hits = 0, keys = 0, wall = 0, walls = 0; u64 key[2] = { 0, 0 }; int pc[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; };
     struct Slot { int track = 0, place = 0; Win r[RING]; i64 since = -1, last = -1; u64 key[2] = { 0, 0 }; bool art = false, out = false, echo = false; Win sum; };      // (since, key: the notes that begin at present; last: the latest window with a note)
-    struct Of { int *slot = nullptr; u16 *gone = nullptr; };       // (slot: by channel and loudness, 8: all; gone: by channel and key, notes left out whose ends are still to come)
+    enum { PLAY = 1, DROP = 2 }; struct Of { int *slot = nullptr; u16 *gone = nullptr; u8 say[16 * 8] = {}; };       // (slot: by channel and loudness, 8: all; gone: by channel and key, notes left out whose ends are still to come; say: the verdicts, by channel and loudness)
     const Score *s = nullptr; Feed *f = nullptr; Of *of = nullptr; int *live = nullptr, lives = 0; List<Slot> slots; List<int> used, spare; bool ready = false;     // (slot 0: none; live: the tracks that go on)
-    bool fresh = true, heard = false; i64 now = -1, read = 0, music = -1000, judged = 0; int all = 0, tops = 0, top[RING] = {}; float loud = 0; i64 topOf[RING] = {};
+    bool fresh = true, heard = false; i64 now = -1, read = 0, music = -1000, judged = 0; int all = 0, tops = 0, top[RING] = {}; float loud = 0; int low = 0; i64 topOf[RING] = {};
 
     static int bits(u64 x) { return __builtin_popcountll(x); }
     i64 start(i64 ms) const { return s->clock.tick((ms * 1000 + s->clock.unit - 1) / s->clock.unit); }      // (the first tick at ms or later)
@@ -67,11 +67,11 @@ private:
         for (int q = 0; q < lives; ) {
             const int track = live[q]; Tape &k = f->tape[track]; i64 at = -1, ms = 0; int part = 0; bool on = true;
             while (k.tick < to) {
-                int st, d1, d2; if (Feed::event(k, st, d1, d2) == 1 && (st & 0xF0) == 0x90 && d2) {
-                    if (k.tick != at) { at = k.tick; part = s->clock.find(at, part); ms = s->clock.time(at, part) * unit / 1000; }
-                    const int ch = (st & 15) * 9, a = slotOf(track, ch + (d2 >> 4)), b = slotOf(track, ch + 8); if (a && b) { note(slots.a[a], d1, pc[d1], d2, ms); note(slots.a[b], d1, pc[d1], d2, ms); } if (d2 > tops) tops = d2;
+                int st, d1, d2; const i64 tick = k.tick; const bool quick = Feed::note(k, st, d1, d2); if ((quick || Feed::event(k, st, d1, d2) == 1) && (st & 0xF0) == 0x90 && d2) {
+                    if (tick != at) { at = tick; part = s->clock.find(at, part); ms = s->clock.time(at, part) * unit / 1000; }
+                    const int ch = (st & 15) * 9; const int *have = of[track].slot; int a = have ? have[ch + (d2 >> 4)] : 0, b = have ? have[ch + 8] : 0; if (!a || !b) { a = slotOf(track, ch + (d2 >> 4)); b = slotOf(track, ch + 8); } if (a && b) { note(slots.a[a], d1, pc[d1], d2, ms); note(slots.a[b], d1, pc[d1], d2, ms); } if (d2 > tops) tops = d2;
                 }
-                if (!f->delta(k)) { on = false; break; }
+                if (!quick && !f->delta(k)) { on = false; break; }
             }
             if (on) q++; else live[q] = live[--lives];
         }
@@ -79,7 +79,7 @@ private:
     /// How many of n notes are on the five least used notes of the scale.
     static int off(const int *pc) { int a[12]; for (int i = 0; i < 12; i++) { int k = i; for (; k > 0 && a[k - 1] > pc[i]; k--) a[k] = a[k - 1]; a[k] = pc[i]; } return a[0] + a[1] + a[2] + a[3] + a[4]; }
     static void add(Win &a, const Win &b) { a.n += b.n; a.sum += b.sum; a.hits += b.hits; a.keys += b.keys; a.wall += b.wall; a.walls += b.walls; a.key[0] |= b.key[0]; a.key[1] |= b.key[1]; for (int i = 0; i < 12; i++) a.pc[i] += b.pc[i]; }
-    void drop(int i) { Slot &x = slots.a[i]; of[x.track].slot[x.place] = 0; if (spare.fit(spare.n + 1)) spare.a[spare.n++] = i; }
+    void drop(int i) { Slot &x = slots.a[i]; of[x.track].slot[x.place] = 0; if (x.place % 9 != 8) of[x.track].say[x.place / 9 << 3 | x.place % 9] = 0; if (spare.fit(spare.n + 1)) spare.a[spare.n++] = i; }
     /// The maker of the sound is now in window w.
     void enter(i64 w, int mode) {
         if (fresh || w < now || w > now + RING - BACK) {
@@ -121,6 +121,9 @@ private:
         }
         if (sounds >= 3) music = w;
         heard = w - music <= 10;
+        // --- the verdicts where they are found at once
+        low = 0; if (all > 1800) { low = 2; if (heard) while (low < 128 && (float)low < loud * (strong ? 0.25f : 0.1f)) low++; }
+        for (i64 k = 0; k < used.n; k++) { const Slot &x = slots.a[used.a[k]]; if (x.place % 9 != 8) of[x.track].say[x.place / 9 << 3 | x.place % 9] = x.echo ? PLAY : x.out ? DROP : 0; }
     }
 };
 }

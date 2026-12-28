@@ -11,7 +11,9 @@ void Soft::frame(int w, int h, Scene *s, Trail *t, const Song *song, int64_t tim
             const uint32_t k = graphs.argb[i]; for (int j = 0; j < 4; j++) col[i * 4 + j] = (k & 0xFF00FF00u) | (k & 255) << 16 | (k >> 16 & 255);
         }
     }
+    if (way != Both::FRONT) under.clear();
     if (way == Both::OFF) { view(w, h, song && set.trail.on && t, s, t, song, time, set, ssaa, plots ? &graphs : nullptr); return; }
+    if (way == Both::FRONT) { view(w, h, false, s, t, song, time, set, own ? Both::samples(set, false, ssaa) : ssaa, nullptr); under.swap(pix); view(w, h, true, s, t, song, time, set, own ? Both::samples(set, true, ssaa) : ssaa, plots ? &graphs : nullptr); return; }
     const Both b(way, w, h); whole.assign((size_t)w * h, 0xFF000000u);
     for (int i = 0; i < 2; i++) { view(b.w, b.h, i == 1, s, t, song, time, set, own ? Both::samples(set, i == 1, ssaa) : ssaa, nullptr); const int X = i ? b.deepX : b.flatX, Y = i ? b.deepY : b.flatY; for (int y = 0; y < b.h; y++) memcpy(&whole[(size_t)(Y + y) * w + X], &pix[(size_t)y * b.w], (size_t)b.w * 4); }
     pix.swap(whole); if (plots) { RTo o = { pix.data(), nullptr, w, h, 0, h }; rquads(&o, xy.data(), col.data(), (int)graphs.argb.size(), R_TIMES); }
@@ -31,7 +33,7 @@ void Soft::band(int i, int bands, int w, int h, int n, Trail *t, bool flat, cons
     if (t) { if (depth.size() < room) depth.resize(room); b.z = depth.data() - before; }
     rclear(&b, t != nullptr);
     if (t) {
-        if (!photo.empty()) rphoto(&b, photo.data(), photoW, photoH, (float)set.trail.picLight / 100, n);
+        if (!under.empty()) rphoto(&b, under.data(), w, h, (float)set.trail.pfaLight / 100, n); else if (!photo.empty()) rphoto(&b, photo.data(), photoW, photoH, (float)set.trail.picLight / 100, n);
         const float strength = std::max(0.01f, (float)set.trail.auraStrength); auto glow = [&](int how) { rmesh(&b, t->aura.xyz.data(), t->aura.abgr.data(), t->aura.n, t->camera, how, ring.data(), strength); };
         for (const Mesh &m : t->notes) rmesh(&b, m.xyz.data(), m.abgr.data(), m.n, t->camera, R_OVER | R_DEPTH, nullptr, 0);
         if (t->auraFirst) glow(R_GLOW);

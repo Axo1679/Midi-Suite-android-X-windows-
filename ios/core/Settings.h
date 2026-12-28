@@ -32,17 +32,18 @@ struct LookSettings : SparkSettings {
 struct Settings {
     ViewSettings view; TrailSettings trail; GraphSettings graphs; SynthSettings synth; LookSettings look;
     int stats = 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7, statCorner = 0, statPx = 12; bool statBack = true, statShadow = true;
-    bool prerender = true, degrade = true, collapse = false, velFloor = false; int ahead = 10, minVel = 20;
+    bool prerender = true, whole = false, degrade = true, collapse = false, velFloor = false; int ahead = 30, minVel = 20;
     bool glass = true, lightTheme = false, keepToolbar = false, startPaused = false; double skipSecs = 5;
-    bool both = false, over = false;        // (both views at once, where the 3D view is on: one above the other, or side by side)
+    bool adapt = true;      // (the picture gets simpler while the device can't keep up)
+    bool both = false; int two = 1;        // (both views at once, where the 3D view is on; two: how, Both::SIDE and so on)
     int ssPfa = 2, ssTrail = 2; enum { SCREEN, LIMIT, UNLIMITED, FPS_MOST = 1000 }; int fpsMode = SCREEN, fpsLimit = 60, paging = 0;
     double volume = 1; bool mute = false; bool sinc = false, preload = false, autoLoad = true; int sincPoints = 8; double knob = 1;
     int vidW = 1920, vidH = 1080, vidFps = 60, vidRate = 30, vidSsaa = 0, arts = 1; bool vidHevc = false, vidStats = true, memClose = false;
     bool cpuDraw = false, vidCpu = false;       // (the processor draws the picture, and the videos' ones; for the synth: synth.gpu)      // (vidRate: megabits a second; vidSsaa 0: as on the screen)
     Settings();
     template <class F> void own(F f) {
-        f("stats", stats); f("statCorner", statCorner); f("statPx", statPx); f("statBack", statBack); f("statShadow", statShadow); f("prerender", prerender); f("degrade", degrade); f("collapse", collapse); f("velFloor", velFloor); f("ahead", ahead); f("minVel", minVel); f("arts", arts);
-        f("light", lightTheme); f("glass", glass); f("cpuDraw", cpuDraw); f("vidCpu", vidCpu); f("gpuSynth", synth.gpu); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("both", both); f("over", over); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);
+        f("stats", stats); f("statCorner", statCorner); f("statPx", statPx); f("statBack", statBack); f("statShadow", statShadow); f("prerender", prerender); f("whole", whole); f("degrade", degrade); f("collapse", collapse); f("velFloor", velFloor); f("ahead", ahead); f("minVel", minVel); f("arts", arts);
+        f("light", lightTheme); f("glass", glass); f("cpuDraw", cpuDraw); f("vidCpu", vidCpu); f("gpuSynth", synth.gpu); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("adapt", adapt); f("both", both); bool over = two == 2; f("over", over); if (over) two = 2; f("two", two); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);
         f("paging", paging); f("autoLoad", autoLoad); f("sinc", sinc); f("preload", preload); f("sincPoints", sincPoints); f("knob", knob); f("vidW", vidW); f("vidH", vidH); f("vidFps", vidFps); f("vidRate", vidRate); f("vidSsaa", vidSsaa); f("vidHevc", vidHevc); f("vidStats", vidStats); f("memClose", memClose);
         SynthSettings &s = synth; f("rate", s.rate); f("voices", s.voices); f("threads", s.threads); f("maxCpu", s.maxCpu); f("nps", s.nps); f("effects", s.effects); f("mono", s.mono); f("noFade", s.noFade); f("rampIn", s.rampIn); f("linAttMod", s.linAttMod); f("linDecVol", s.linDecVol);
         f("noGenLimits", s.noGenLimits); f("oldestOff", s.oldestOff); f("limit88", s.limit88); f("keepMode", s.keepMode); f("fullVelocity", s.fullVelocity); f("ignoreAll", s.ignoreAll); f("ignoreNotes", s.ignoreNotes); f("ignoreLo", s.ignoreLo); f("ignoreHi", s.ignoreHi);
@@ -54,16 +55,16 @@ struct Settings {
     /// The synth's settings as the switches on screen combine to.
     SynthSettings forSynth() const { SynthSettings s = synth; s.points = sinc ? sincPoints : 1; s.volume = knob; return s; }
 };
-/// Where the two views are in a w x h picture that shows both: beside each other, the PFA view at the left; or one above the other, it below. Both are of one size.
+/// Where the two views are in a w x h picture that shows both: beside each other, the PFA view at the left; or one above the other, it below; or the 3D view in front of it. Both are of one size.
 struct Both {
-    enum { OFF, SIDE, OVER };
+    enum { OFF, SIDE, OVER, FRONT };
     int w, h, flatX, flatY, deepX, deepY;       // (each view's size, and where its left upper corner is)
     Both(int way, int W, int H) {
-        const int gap = way == OFF ? 0 : std::max(2, std::min(W, H) / 200);        // (a black line between them)
+        const int gap = way == OFF || way == FRONT ? 0 : std::max(2, std::min(W, H) / 200);        // (a black line between them)
         w = std::max(1, way == SIDE ? (W - gap) / 2 : W); h = std::max(1, way == OVER ? (H - gap) / 2 : H); flatX = 0; flatY = H - h; deepX = W - w; deepY = 0;
     }
     /// What the pictures show now.
-    static int way(const Settings &s) { return s.both && s.trail.on ? s.over ? OVER : SIDE : OFF; }
+    static int way(const Settings &s) { return s.both && s.trail.on ? std::max<int>(SIDE, std::min<int>(FRONT, s.two)) : OFF; }
     static bool flat(const Settings &s) { return !s.trail.on || s.both; }
     /// How much of the picture's height the flat view's keyboard takes at the bottom, on the left side or on the right one.
     static float keys(const Settings &s, bool left) { const int o = way(s); return !s.view.keyboard || !flat(s) || (o == SIDE && !left) ? 0 : o == OVER ? 0.13f : 0.26f; }
@@ -74,7 +75,9 @@ struct Both {
 /// 12.5, without zeros at its end.
 std::string decimal(double v, int most);
 struct Stats {
-    static const int LINES = 15; static const char *const LABELS[LINES], *const NAMES[LINES];
+    static const int LINES = 20;       // (15 and 16 are Android's and Windows'; 17 to 19: names)
+    static std::string cpu, gpu, device;      // (told by the app)
+    static const char *const LABELS[LINES], *const NAMES[LINES];
     static std::string clock(int64_t us);
     static void values(std::string *v, const Song &s, int64_t t, double fps);
     /// The box's height: 16 of its pixels a line, and 6.

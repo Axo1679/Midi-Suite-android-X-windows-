@@ -5,10 +5,10 @@
 /// Render.cs's settings; angles in degrees.
 struct TrailSettings {
     bool on = false; double fov = 60, offsetX = 0.4, offsetY = 0.5, offsetZ = 0, angle = 32.08, turn = 0, spin = 0, distance = 14, back = 0.2;
-    bool vertical = false, box = false, lightShade = false, tilt = true, velocity = false, clip = false, sameWidth = true, changeSize = false, changeTint = true, aura = true; double down = 0.6, up = 0.2, noteWidth = 1, auraStrength = 2, auraRadius = 1, picLight = 70;
+    bool vertical = false, box = false, lightShade = false, tilt = true, velocity = false, clip = false, sameWidth = true, changeSize = false, changeTint = true, aura = true; double down = 0.6, up = 0.2, noteWidth = 1, auraStrength = 2, auraRadius = 1, picLight = 70, pfaLight = 45;
     static const char *const PRESETS[6]; void preset(int i);
     template <class F> void each(F f) { f("on", on); f("fov", fov); f("x", offsetX); f("y", offsetY); f("z", offsetZ); f("angle", angle); f("turn", turn); f("spin", spin); f("distance", distance); f("back", back); f("vertical", vertical); f("box", box); f("lightShade", lightShade);
-        f("tilt", tilt); f("velocity", velocity); f("clip", clip); f("sameWidth", sameWidth); f("changeSize", changeSize); f("changeTint", changeTint); f("aura", aura); f("down", down); f("up", up); f("noteWidth", noteWidth); f("auraStrength", auraStrength); f("auraRadius", auraRadius); f("picLight", picLight); }
+        f("tilt", tilt); f("velocity", velocity); f("clip", clip); f("sameWidth", sameWidth); f("changeSize", changeSize); f("changeTint", changeTint); f("aura", aura); f("down", down); f("up", up); f("noteWidth", noteWidth); f("auraStrength", auraStrength); f("auraRadius", auraRadius); f("picLight", picLight); f("pfaLight", pfaLight); }
 };
 /// Four-cornered faces in space, each corner's colour as the graphics chip takes it (ABGR).
 struct Mesh { std::vector<float> xyz; std::vector<uint32_t> abgr; int n = 0; void room() { if ((size_t)(n * 4 + 4) > abgr.size()) { abgr.resize(std::max<size_t>(8192, abgr.size() * 2)); xyz.resize(abgr.size() * 3); } } void corner(int c, float x, float y, float z, uint32_t col) { float *p = &xyz[(n * 4 + c) * 3]; p[0] = x; p[1] = y; p[2] = z; abgr[n * 4 + c] = col; } };
@@ -50,9 +50,10 @@ private:
     typedef notes::Row Row;
     /// The far rows stay what they are from frame to frame, so each is worked out once, 32 at a time, and kept until others need its place. By key and by how long a row is (1 << level).
     /// (bin: what 4 rows look like together, as the strips show them: 8 tops and 8 sides for each 32 rows; the part of it that is notes, and colours times that)
-    struct Shelf { std::vector<int64_t> tag; std::vector<Row> row; std::vector<uint32_t> bin; };
-    Shelf shelf[257][40]; struct Run { int at, count, level; int64_t first; }; std::vector<Run> runs;       // (runs: the far rows of this frame, by length)
+    struct Shelf { int level = -1; std::vector<int64_t> tag; std::vector<Row> row; std::vector<uint32_t> bin; };
+    Shelf shelf[257][40]; std::map<int, Shelf> more[257]; struct Run { int at, count, level; int64_t first; }; std::vector<Run> runs;       // (runs: the far rows of this frame, by length; more: by run, for a length that comes again after another one, as where the tempo changes)
     int lighter = 0, darker = 0, deeper = 0; void round(uint32_t *c, bool side) const;
+    struct Close { std::vector<int64_t> tag; std::vector<Row> row; }; std::unique_ptr<Close> close_[257][40]; void between(int k, Lane &l, Mesh &m, int64_t now, int n, const TrailSettings &s, const std::vector<Tint> &t, float camX, bool sides, float xa, float xb);       // (by key and level, for the rows of the single notes)
     int kept[257]; std::vector<notes::Seen> keep[257]; struct Seg { const Row *row; const uint32_t *bin; int at, n; }; std::vector<Seg> far[257];      // (by key: the notes to draw; the far bins, n of them from number at on, where they lie on the shelf)
     int tintsAt = -1; bool lightAt = false; std::vector<float> mid, faint_;     // (what the bins' colours were made with; where the middle of each bin is, and how much of it is left at the far end)
     double rowK = 1, rowH = 1, rowS = 0; int row0 = 0, rows = 0; std::vector<int64_t> rowAt;

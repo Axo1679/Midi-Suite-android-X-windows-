@@ -5,6 +5,7 @@
 #import <OpenGLES/ES2/gl.h>
 #import <OpenGLES/ES2/glext.h>
 #import <QuartzCore/QuartzCore.h>
+#import <sys/sysctl.h>
 #import "Video.h"
 #import "Fonts.h"
 #import "Output.h"
@@ -19,7 +20,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 // ------------------------------------------------------------------ the picture
 
 @implementation Picture {
-    EAGLContext *_gl; GLuint _frame, _color, _depth; GLint _w, _h; CADisplayLink *_link; std::unique_ptr<Painter> _painter; std::shared_ptr<Song> _song; std::unique_ptr<Scene> _scene; std::unique_ptr<Trail> _trail; std::function<int64_t()> _clock; Act _after;
+    EAGLContext *_gl; GLuint _frame, _color, _depth; GLint _w, _h; CADisplayLink *_link; std::unique_ptr<Painter> _painter; int _need, _top; BOOL _stuck; double _before, _raised; std::shared_ptr<Song> _song; std::unique_ptr<Scene> _scene; std::unique_ptr<Trail> _trail; std::function<int64_t()> _clock; Act _after;
     BOOL _running, _dirty, _away, _sized, _measure; double _spent, _spentAt; double _began; int _frames; double _since; Pace _pace; int _ease, _slow, _good; int64_t _was;
 }
 + (Class)layerClass { return CAEAGLLayer.class; }
@@ -31,6 +32,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
         _gl = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2]; [EAGLContext setCurrentContext:_gl];
         NSData *a = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"aura" ofType:@"raw"]]; std::vector<u8> aura(4096); if (a.length >= 4096) memcpy(aura.data(), a.bytes, 4096);
         _painter.reset(new Painter(aura.data(), [](const std::string &s, float px) { return (float)textWidth(ns(s), letters(px)); }));
+        if (const char *g = (const char *)glGetString(GL_RENDERER)) Stats::gpu = g;
         loadPhoto(*_painter); glGenFramebuffers(1, &_frame); glGenRenderbuffers(1, &_color); glGenRenderbuffers(1, &_depth);
         _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(due)]; const float most = (float)self.screenRate;
         if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(60, most), most, most); else _link.preferredFramesPerSecond = (NSInteger)most;
@@ -42,6 +44,7 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 - (void)song:(std::shared_ptr<Song>)s { _trail.reset(); _scene.reset(); _song = s; if (s) { _scene.reset(new Scene(s)); _trail.reset(new Trail(s, _scene.get())); } [self redraw]; }
 - (void)setClock:(std::function<int64_t()>)c { _clock = c; }
 - (void)setAfter:(Act)a { _after = [a copy]; }
+- (void)live:(Graphs::Live *)l { _painter->graphs.live = l; }
 - (const std::vector<Graphs::Text> &)texts { return _painter->graphs.texts; }
 - (double)finer { return _painter->finer; }
 - (void)photo { [EAGLContext setCurrentContext:_gl]; loadPhoto(*_painter); [self redraw]; }
@@ -58,15 +61,20 @@ static CGFloat textWidth(NSString *s, UIFont *f) { return [s sizeWithAttributes:
 }
 /// SSAA as set, but less while playing where frames come too late: tried again when that may have changed.
 - (int)smooth {
-    const int want = Both::samples(S); const int64_t key = ((int64_t)_w << 32) + _h * 100 + want + (S.trail.on ? 10 : 0) + Both::way(S) * 20; if (key != _was) { _was = key; _ease = _slow = _good = 0; }
-    if (!_running) return want;
-    _ease = MIN(_ease, want - 1); return want - _ease;
+    const int want = Both::samples(S); const int64_t key = ((int64_t)_w << 32) + _h * 100 + want + (S.trail.on ? 10 : 0) + Both::way(S) * 20; if (key != _was) { _was = key; _ease = _slow = _good = 0; _need = 12; _stuck = NO; }
+    if (!_running) { _painter->lean = 0; return want; }
+    // (after the anti-aliasing the effects, then the size; not the flat view's, which does not cost much, and its outlines would get too dark)
+    const int fx = S.look.any() && !S.cpuDraw ? 1 : 0; _top = want - 1 + (!S.adapt ? 0 : fx + (_stuck || !S.trail.on ? 0 : Both::way(S) != Both::OFF ? 1 : 3)); _ease = MIN(_ease, _top); const int over = MAX(0, _ease - want + 1); _painter->lean = over == 0 ? 0 : over + 1 - fx; return MAX(1, want - _ease);
 }
 /// Twice a second, with the frames that came.
 - (void)judge {
     const double full = S.fpsMode == Settings::LIMIT ? MIN(S.fpsLimit, 60) : 60; if (CACurrentMediaTime() - _began < 2) { _slow = _good = 0; return; }        // (it has only just begun)
    
-    if (_fps < full * 0.85) { _good = 0; if (++_slow >= (_fps < full / 2 ? 2 : 3) && _painter->used > 1) { _ease += _fps < full / 4 ? 2 : 1; _slow = 0; } } else { _slow = 0; if (_ease > 0 && ++_good >= 12) { _ease--; _good = 0; } }
+    if (_fps < full * 0.85) { _good = 0; if (++_slow >= (_fps < full / 2 ? 2 : 3) && (_painter->used > 1 || _ease < _top)) {
+        if (_painter->lean == 3 && _before > 0 && _fps < _before * 1.05) { _stuck = YES; _ease -= 2; _slow = 0; return; }       // (smaller ones don't come sooner: it is not that)
+        if (_painter->lean < 2) _before = _fps;
+        if (CACurrentMediaTime() - _raised < 8) _need = MIN(240, _need * 2);
+        _ease += _fps < full / 4 && _painter->used > 1 ? 2 : 1; _slow = 0; } } else { _slow = 0; if (_ease > 0 && ++_good >= _need) { _ease--; _good = 0; _raised = CACurrentMediaTime(); } }
 }
 - (void)due {
     if (!_running) { [self draw]; if (!_dirty) _link.paused = YES; return; }
@@ -210,9 +218,24 @@ void loadPhoto(Painter &p) {
 
 @interface Screen () <UIDocumentPickerDelegate, UIGestureRecognizerDelegate, UINavigationControllerDelegate, UIImagePickerControllerDelegate>
 @end
+/// What the device and its processor are called, for the statistics: by the model's number, as iPadOS tells no more.
+static void nameDevice() {
+    char m[64] = {}; size_t n = sizeof m - 1; NSString *sim = NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"]; if (sim) strncpy(m, sim.UTF8String, sizeof m - 1); else if (sysctlbyname("hw.machine", m, &n, nullptr, 0) != 0) return;
+    static const struct { const char *id, *name, *chip; } ALL[] = {
+        { "iPad7,11", "iPad (7th generation)", "Apple A10" }, { "iPad7,12", "iPad (7th generation)", "Apple A10" }, { "iPad8,1", "iPad Pro 11-inch (1st generation)", "Apple A12X" }, { "iPad8,2", "iPad Pro 11-inch (1st generation)", "Apple A12X" }, { "iPad8,3", "iPad Pro 11-inch (1st generation)", "Apple A12X" }, { "iPad8,4", "iPad Pro 11-inch (1st generation)", "Apple A12X" },
+        { "iPad8,5", "iPad Pro 12.9-inch (3rd generation)", "Apple A12X" }, { "iPad8,6", "iPad Pro 12.9-inch (3rd generation)", "Apple A12X" }, { "iPad8,7", "iPad Pro 12.9-inch (3rd generation)", "Apple A12X" }, { "iPad8,8", "iPad Pro 12.9-inch (3rd generation)", "Apple A12X" }, { "iPad8,9", "iPad Pro 11-inch (2nd generation)", "Apple A12Z" }, { "iPad8,10", "iPad Pro 11-inch (2nd generation)", "Apple A12Z" }, { "iPad8,11", "iPad Pro 12.9-inch (4th generation)", "Apple A12Z" }, { "iPad8,12", "iPad Pro 12.9-inch (4th generation)", "Apple A12Z" },
+        { "iPad11,1", "iPad mini (5th generation)", "Apple A12" }, { "iPad11,2", "iPad mini (5th generation)", "Apple A12" }, { "iPad11,3", "iPad Air (3rd generation)", "Apple A12" }, { "iPad11,4", "iPad Air (3rd generation)", "Apple A12" }, { "iPad11,6", "iPad (8th generation)", "Apple A12" }, { "iPad11,7", "iPad (8th generation)", "Apple A12" }, { "iPad12,1", "iPad (9th generation)", "Apple A13" }, { "iPad12,2", "iPad (9th generation)", "Apple A13" },
+        { "iPad13,1", "iPad Air (4th generation)", "Apple A14" }, { "iPad13,2", "iPad Air (4th generation)", "Apple A14" }, { "iPad13,4", "iPad Pro 11-inch (3rd generation)", "Apple M1" }, { "iPad13,5", "iPad Pro 11-inch (3rd generation)", "Apple M1" }, { "iPad13,6", "iPad Pro 11-inch (3rd generation)", "Apple M1" }, { "iPad13,7", "iPad Pro 11-inch (3rd generation)", "Apple M1" },
+        { "iPad13,8", "iPad Pro 12.9-inch (5th generation)", "Apple M1" }, { "iPad13,9", "iPad Pro 12.9-inch (5th generation)", "Apple M1" }, { "iPad13,10", "iPad Pro 12.9-inch (5th generation)", "Apple M1" }, { "iPad13,11", "iPad Pro 12.9-inch (5th generation)", "Apple M1" }, { "iPad13,16", "iPad Air (5th generation)", "Apple M1" }, { "iPad13,17", "iPad Air (5th generation)", "Apple M1" }, { "iPad13,18", "iPad (10th generation)", "Apple A14" }, { "iPad13,19", "iPad (10th generation)", "Apple A14" },
+        { "iPad14,1", "iPad mini (6th generation)", "Apple A15" }, { "iPad14,2", "iPad mini (6th generation)", "Apple A15" }, { "iPad14,3", "iPad Pro 11-inch (4th generation)", "Apple M2" }, { "iPad14,4", "iPad Pro 11-inch (4th generation)", "Apple M2" }, { "iPad14,5", "iPad Pro 12.9-inch (6th generation)", "Apple M2" }, { "iPad14,6", "iPad Pro 12.9-inch (6th generation)", "Apple M2" }, { "iPad14,8", "iPad Air 11-inch (M2)", "Apple M2" }, { "iPad14,9", "iPad Air 11-inch (M2)", "Apple M2" }, { "iPad14,10", "iPad Air 13-inch (M2)", "Apple M2" }, { "iPad14,11", "iPad Air 13-inch (M2)", "Apple M2" },
+        { "iPad16,3", "iPad Pro 11-inch (M4)", "Apple M4" }, { "iPad16,4", "iPad Pro 11-inch (M4)", "Apple M4" }, { "iPad16,5", "iPad Pro 13-inch (M4)", "Apple M4" }, { "iPad16,6", "iPad Pro 13-inch (M4)", "Apple M4" } };
+    Stats::device = m; for (const auto &a : ALL) if (!strcmp(a.id, m)) { Stats::device = a.name; Stats::cpu = a.chip; return; }
+    char c[96] = {}; n = sizeof c - 1; if (sysctlbyname("machdep.cpu.brand_string", c, &n, nullptr, 0) == 0 && *c) Stats::cpu = c;
+}
+
 @implementation Screen {
     Picture *_picture; Words *_box, *_plots; UIView *_main; Column *_tools; Flow *_flow; Row *_menus; Icon *_play, *_pause, *_mute, *_twin, *_deep, *_solid, *_graphs, *_tones; Bar *_vol, *_speed, *_notes, *_pos; Num *_speedBox, *_notesBox; PrefsPage *_prefs; Cover *_loading; UILabel *_loadText; LoadPic *_loadPic; UIView *_panel; CGFloat _over; NSTimer *_timer; UIView *_top;
-    std::shared_ptr<Song> _song; std::unique_ptr<Player> _player; std::unique_ptr<Output> _out; std::string _stat[Stats::LINES]; double _rate, _plotted, _waitFrom, _told; BOOL _start; BOOL _full, _forFonts; std::atomic<int> _load; std::shared_ptr<std::atomic<bool>> _stop; NSFileCoordinator *_waiting; std::unique_ptr<Player> _tryPlayer; std::unique_ptr<Output> _tryOut; int _tries;
+    std::shared_ptr<Song> _song; std::unique_ptr<Player> _player; std::unique_ptr<Output> _out; std::string _stat[Stats::LINES]; Graphs::Live _live; const void *_of; double _rate, _plotted, _waitFrom, _told; BOOL _start; BOOL _full, _forFonts; std::atomic<int> _load; std::shared_ptr<std::atomic<bool>> _stop; NSFileCoordinator *_waiting; std::unique_ptr<Player> _tryPlayer; std::unique_ptr<Output> _tryOut; int _tries;
 }
 - (void)viewDidLoad {
     [super viewDidLoad]; _rate = 1; _picture = [Picture new]; _box = [Words new]; _plots = [Words new]; __weak Screen *me = self;
@@ -221,6 +244,7 @@ void loadPhoto(Painter &p) {
     _box.draw = ^(CGSize z) { [me drawBox:z]; }; _plots.draw = ^(CGSize z) { [me drawPlots]; };
     UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]; t.numberOfTapsRequired = 2; [_picture addGestureRecognizer:t];
     Fonts::changed = [me] { Screen *s = me; if (!s) return; if (s->_player && !Fonts::loading) s->_player->fonts(Fonts::now); if (s->_prefs) [NSNotificationCenter.defaultCenter postNotificationName:@"fonts" object:nil]; };
+    nameDevice();
     [self rebuild]; _timer = [NSTimer timerWithTimeInterval:1 / 15.0 target:self selector:@selector(tick) userInfo:nil repeats:YES]; [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
     NSNotificationCenter *n = NSNotificationCenter.defaultCenter; [n addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil]; [n addObserver:self selector:@selector(route:) name:AVAudioSessionRouteChangeNotification object:nil]; [n addObserver:self selector:@selector(lost) name:AVAudioSessionMediaServicesWereResetNotification object:nil];
 }
@@ -242,7 +266,7 @@ void loadPhoto(Painter &p) {
     _speedBox = [[Num alloc] initWith:100 low:5 high:1600 act:nil]; _speedBox.accessibilityLabel = @"Playback speed"; _speedBox.done = ^{ Screen *s = me; if (s) { const double v = s->_speedBox.text.doubleValue; [s setSpeed:v > 0 ? v / 100 : s->_rate]; } }; [r add:_speedBox width:76]; [f add:r width:0];
     r = [Row new]; [r add:text(@"Notes:") width:0]; _notes = [[Bar alloc] initWith:1000 value:Speeds::noteSlider(S.view.noteSpeed) name:@"Note speed" changed:^(int v) { S.view.noteSpeed = abs(v - 500) < 23 ? 0.06 : Speeds::note(v); Screen *s = me; [s numbers]; if (s) [s->_picture redraw]; }]; [r add:_notes width:150];
     _notesBox = [[Num alloc] initWith:1 low:0 high:1000 act:nil]; _notesBox.accessibilityLabel = @"Note speed"; _notesBox.done = ^{ Screen *s = me; if (s) { const double v = s->_notesBox.text.doubleValue; [s setNotes:v > 0 ? 0.06 / v : S.view.noteSpeed]; } }; [r add:_notesBox width:76]; [f add:r width:0];
-    _deep = [[Icon alloc] initWith:6 say:@"3D view (MIDITrail)" act:^{ [me command:203]; }]; [f add:_deep width:0]; _graphs = [[Icon alloc] initWith:7 say:@"Graphs" act:^{ S.graphs.on = !S.graphs.on; [me seen]; }]; _solid = [[Icon alloc] initWith:8 say:@"3D notes (MIDITrail)" act:^{ S.trail.box = !S.trail.on || !S.trail.box; if (!S.trail.on) S.both = false; S.trail.on = true; [me seen]; }]; [f add:_solid width:0]; _twin = [[Icon alloc] initWith:10 say:@"Both views (PFA and MIDITrail)" act:^{ [me both:Both::way(S) == Both::OFF over:S.over]; }]; [f add:_twin width:0]; [f add:_graphs width:0]; _tones = [[Icon alloc] initWith:9 say:@"Pitch and semitones" act:^{ [me pitch]; }]; [f add:_tones width:0];
+    _deep = [[Icon alloc] initWith:6 say:@"3D view (MIDITrail)" act:^{ [me command:203]; }]; [f add:_deep width:0]; _graphs = [[Icon alloc] initWith:7 say:@"Graphs" act:^{ S.graphs.on = !S.graphs.on; [me seen]; }]; _solid = [[Icon alloc] initWith:8 say:@"3D notes (MIDITrail)" act:^{ S.trail.box = !S.trail.on || !S.trail.box; if (!S.trail.on) S.both = false; S.trail.on = true; [me seen]; }]; [f add:_solid width:0]; _twin = [[Icon alloc] initWith:10 say:@"Both views (PFA and MIDITrail)" act:^{ [me both:Both::way(S) == Both::OFF two:S.two]; }]; [f add:_twin width:0]; [f add:_graphs width:0]; _tones = [[Icon alloc] initWith:9 say:@"Pitch and semitones" act:^{ [me pitch]; }]; [f add:_tones width:0];
     _tools = [Column new]; _tools.pad = UIEdgeInsetsMake(0, 8, 0, 8); [_tools add:f top:0]; _pos = [[Bar alloc] initWith:10000 value:0 name:@"Position" changed:nil];
     _pos.released = ^(int v) { Screen *s = me; if (s && s->_player) { Player &p = *s->_player; p.seek(p.startUs() + (int64_t)((p.endUs() - p.startUs()) * (v / 10000.0))); [s shown]; } }; [_tools add:_pos top:0]; [_main addSubview:_tools];
     [_main addSubview:_picture]; [_main addSubview:_plots]; [_main addSubview:_box]; _panel = nil; if (S.glass) { _panel = glass(24); [_main insertSubview:_panel atIndex:0]; [_main sendSubviewToBack:_picture]; } [self.view insertSubview:_main atIndex:0]; [self numbers]; [self volume]; [self seen]; [self setNeedsStatusBarAppearanceUpdate];
@@ -270,7 +294,14 @@ void loadPhoto(Painter &p) {
 
 // ------------------------------------------------------------------ the words
 
+/// What the graphs show of the playing.
+- (void)remember {
+    if (!S.graphs.on || !_player) { _live.clear(); return; } if (_of != _player.get()) { _of = _player.get(); _live.clear(); } if (_player->paused()) { _live.pause(); return; }
+    const NSInteger warm = [] { if (@available(iOS 11.0, *)) return (NSInteger)NSProcessInfo.processInfo.thermalState; return (NSInteger)-1; }();
+    const double v[Graphs::SERIES - Graphs::FPS] = { _picture.fps, _player->bufferedSecs(), _player->degradedShare() * 100, (double)_player->voices(), _player->load() * 100, _picture.gpu, NAN, NAN, warm < 0 ? NAN : (double)warm }; _live.add(CACurrentMediaTime(), v);
+}
 - (void)shown {
+    [self remember]; [_picture live:&_live];
     [_picture redraw]; _plots.hidden = !(S.graphs.on && _song); [self placePlots]; _box.hidden = !_song || !S.stats; if (_box.hidden) return;
     const int64_t t = _player ? _player->time() : 0; Stats::values(_stat, *_song, t, _picture.fps);
     if (_player) { _stat[9] = decimal(_player->bufferedSecs(), 1) + "/" + decimal(_player->ringSecs(), 0) + " s"; _stat[10] = std::to_string((int)lround(_player->degradedShare() * 100)) + "%"; _stat[11] = count(_player->voices()); _stat[12] = decimal(_player->load() * 100, 1) + (_player->onGpu() ? "% (GPU)" : "%"); _stat[13] = std::to_string((int)lround(_player->paused() ? 0 : _picture.gpu)) + "%"; }
@@ -296,6 +327,7 @@ void loadPhoto(Painter &p) {
 - (void)setNotes:(double)n { S.view.noteSpeed = MAX(0.0005, MIN(1000, n)); _notes.value = Speeds::noteSlider(S.view.noteSpeed); _notesBox.text = [ns(decimal(0.06 / S.view.noteSpeed, 3)) stringByAppendingString:@"x"]; [self shown]; }
 - (void)setPaused:(BOOL)p {
     if (!_player || (bool)p == _player->paused()) return;
+    if (!p && _player->whole && !_player->ready()) { if (!_start) { _start = YES; _waitFrom = CACurrentMediaTime(); [self showLoading:@"Making the sound..."]; } return; }        // (tick begins when it is there)
     if (!p) [self endTest];
     if (!_player->setPaused(p)) { tell(@"No sound output", @"iOS did not let the sound start. Another app may be using it: try again."); return; }
     if (p) [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
@@ -305,6 +337,7 @@ void loadPhoto(Painter &p) {
 - (void)skip:(int)d { if (_player) { _player->seek(_player->time() + (int64_t)(d * S.skipSecs * 1e6)); [self shown]; } }
 - (void)tick {
     if (!_player) return;
+    if (_start && _player->whole && !_player->ready()) { NSString *s = [NSString stringWithFormat:@"Making the sound: %d%%", (int)(_player->share() * 100)]; if (_loadPic) _loadPic.status = s; else _loadText.text = s; return; }
     if (_start) { if (!_player->ready() && CACurrentMediaTime() - _waitFrom < 10) return; _start = NO; [self showLoading:nil]; [self setPaused:NO]; }        // (the first seconds of sound are made)
     if (_player->ended()) [self setPaused:YES];
     if (!_pos.tracking) _pos.value = (float)((_player->time() - _player->startUs()) * 10000.0 / MAX((int64_t)1, _player->endUs() - _player->startUs()));
@@ -341,7 +374,7 @@ void loadPhoto(Painter &p) {
 - (void)closeSong { _start = NO; if (_player) { [self setPaused:YES]; _player.reset(); _out.reset(); } _song.reset(); [_picture song:nullptr]; self.title = nil; [self buttons]; [self shown]; }
 - (void)make:(int64_t)at has:(BOOL)has paused:(BOOL)paused {
     _player.reset(); _out.reset(); SynthSettings s = S.forSynth();
-    try { _player.reset(new Player(_song, s, Fonts::now, S.prerender ? S.ahead : 0.25)); } catch (std::exception &) { _player.reset(); [self closeSong]; tell(@"Not enough memory", @"Close other apps, or lower \"Render ahead\" in Preferences > Audio."); return; }
+    try { _player.reset(new Player(_song, s, Fonts::now, S.prerender ? S.ahead : 0.25, S.prerender && S.whole ? std::string(NSTemporaryDirectory().fileSystemRepresentation) + "/song-sound.tmp" : std::string())); } catch (std::exception &) { _player.reset(); [self closeSong]; tell(@"Not enough memory", @"Close other apps, or lower \"Render ahead\" in Preferences > Audio."); return; }
     _out.reset(new Output(_player.get(), s.rate)); Output *o = _out.get(); _player->startOutput = [o] { return o->start(); }; _player->stopOutput = [o] { o->stop(); };
     [self limits]; _player->setSpeed(_rate); _player->setVolume(S.volume, S.mute); if (has) _player->seek(at);
     [self buttons]; [self shown]; [self tick]; if (!paused) { _start = YES; _waitFrom = CACurrentMediaTime(); if (_loadPic) _loadPic.status = @"Getting ready to play..."; else [self showLoading:@"Getting ready to play..."]; }
@@ -349,7 +382,7 @@ void loadPhoto(Painter &p) {
 }
 - (void)limits { if (!_player) return; const int least = S.velFloor ? S.minVel : 0; const bool other = _player->minVelocity != least || _player->collapse != S.collapse || _player->arts.how != S.arts; _player->minVelocity = least; _player->arts.how = S.arts; _player->collapse = S.collapse; _player->degradeOn = S.prerender && S.degrade; _player->maxCpu = S.prerender ? 0 : S.synth.maxCpu; if (other) _player->refresh(); }
 /// Both views at once, or the 3D view alone.
-- (void)both:(BOOL)on over:(BOOL)over { S.both = on; if (on) { S.trail.on = true; S.over = over; } [self viewed]; }
+- (void)both:(BOOL)on two:(int)two { S.both = on; if (on) { S.trail.on = true; S.two = two; } [self viewed]; }
 - (void)viewed { [self seen]; if (_prefs && _prefs.now == 5) [_prefs tab:5]; }
 - (void)seen { _deep.lit = S.trail.on; _twin.lit = Both::way(S) != Both::OFF; _solid.lit = S.trail.on && S.trail.box; _graphs.lit = S.graphs.on; [self toned]; [self.view setNeedsLayout]; [self shown]; }
 - (void)toned { _tones.lit = S.synth.transpose != 0 || S.synth.cents != 0; }
@@ -459,7 +492,7 @@ void loadPhoto(Painter &p) {
     switch (n) {
         case 0: a = _player ? @[ @"Play Song...", @"Play the demo song", @"Close File", @"Render Song to Video..." ] : @[ @"Play Song...", @"Play the demo song" ]; break;
         case 1: a = @[ @"Play/Pause", @"Stop", @"Skip Fwd", @"Skip Back", @"Faster Playback", @"Slower Playback", @"Reset", @"Faster Notes", @"Slower Notes", @"Volume Up", @"Volume Down", @"Mute", @"Semitone Up", @"Semitone Down", @"Pitch and Semitones..." ]; break;
-        case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit...", tick(!S.view.ticks, @"Time based note timing"), tick(S.view.ticks, @"Tick based note timing"), tick(Both::way(S) == Both::SIDE, @"Both views, side by side"), tick(Both::way(S) == Both::OVER, @"Both views, one above the other") ]; break;
+        case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit...", tick(!S.view.ticks, @"Time based note timing"), tick(S.view.ticks, @"Tick based note timing"), tick(Both::way(S) == Both::SIDE, @"Both views, side by side"), tick(Both::way(S) == Both::OVER, @"Both views, one above the other"), tick(Both::way(S) == Both::FRONT, @"Both views, MIDITrail in front of PFA") ]; break;
         case 3: a = @[ @"Preferences..." ]; break;
         default: [self about]; return;
     }
@@ -490,7 +523,7 @@ void loadPhoto(Painter &p) {
         case 107: [self setNotes:S.view.noteSpeed / 1.1]; break; case 108: [self setNotes:S.view.noteSpeed * 1.1]; break;
         case 109: S.volume = MIN(1, S.volume + 0.1); [self volume]; break; case 110: S.volume = MAX(0, S.volume - 0.1); [self volume]; break; case 111: S.mute = !S.mute; [self volume]; break; case 112: [self step:1]; break; case 113: [self step:-1]; break; case 114: [self pitch]; break;
         case 200: S.keepToolbar = !S.keepToolbar; [self.view setNeedsLayout]; break; case 201: S.view.keyboard = !S.view.keyboard; [self seen]; break; case 202: [self full:YES]; break;
-        case 203: S.both = false; S.trail.on = !S.trail.on; [self viewed]; break; case 211: case 212: [self both:Both::way(S) != c - 210 over:c == 212]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break; case 209: S.view.ticks = false; [self seen]; break; case 210: S.view.ticks = true; [self seen]; break;
+        case 203: S.both = false; S.trail.on = !S.trail.on; [self viewed]; break; case 211: case 212: case 213: [self both:Both::way(S) != c - 210 two:c - 210]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break; case 209: S.view.ticks = false; [self seen]; break; case 210: S.view.ticks = true; [self seen]; break;
         case 309: [self prefs:9]; break; case 909: S.synth.gpu = true; [self heard:YES]; [self prefs:9]; [_prefs compare]; break; case 910: S.cpuDraw = true; [self seen]; break; case 911: S.cpuDraw = false; S.trail.on = S.look.bloom = S.look.rays = true; [self seen]; break; case 912: [self prefs:10]; break; case 913: S.trail.on = false; S.look.preset(4); [self seen]; break; case 914: case 915: [self large:c == 914]; break;       // (909 to 915: for the test run)
         case 300: [self prefs:0]; break; case 301: [Home.now show:2 page:0]; break; case 302: [Home.now show:2 page:1]; break; case 400: [self about]; break;
         default: break;
@@ -513,7 +546,7 @@ void loadPhoto(Painter &p) {
 }
 - (void)key:(UIKeyCommand *)k {
     NSString *s = k.input; const UIKeyModifierFlags m = k.modifierFlags; int c = -1;
-    if (m & UIKeyModifierCommand) { if ([s isEqualToString:@"f"]) { if (_song) [self full:!_full]; return; } c = [s isEqualToString:@"o"] ? 0 : [s isEqualToString:@"w"] ? 2 : [s isEqualToString:@"k"] ? 201 : [s isEqualToString:@"t"] ? 203 : [s isEqualToString:@"g"] ? 205 : [s isEqualToString:@"b"] ? (S.over ? 212 : 211) : [s isEqualToString:UIKeyInputUpArrow] ? 112 : [s isEqualToString:UIKeyInputDownArrow] ? 113 : 300; }
+    if (m & UIKeyModifierCommand) { if ([s isEqualToString:@"f"]) { if (_song) [self full:!_full]; return; } c = [s isEqualToString:@"o"] ? 0 : [s isEqualToString:@"w"] ? 2 : [s isEqualToString:@"k"] ? 201 : [s isEqualToString:@"t"] ? 203 : [s isEqualToString:@"g"] ? 205 : [s isEqualToString:@"b"] ? (210 + S.two) : [s isEqualToString:UIKeyInputUpArrow] ? 112 : [s isEqualToString:UIKeyInputDownArrow] ? 113 : 300; }
     else if ([s isEqualToString:UIKeyInputDownArrow]) c = m & UIKeyModifierAlternate ? 110 : m & UIKeyModifierShift ? 107 : 104; else if ([s isEqualToString:UIKeyInputUpArrow]) c = m & UIKeyModifierAlternate ? 109 : m & UIKeyModifierShift ? 108 : 105;
     else c = [s isEqualToString:@" "] ? 100 : [s isEqualToString:@"."] ? 101 : [s isEqualToString:UIKeyInputRightArrow] ? 102 : [s isEqualToString:UIKeyInputLeftArrow] ? 103 : [s isEqualToString:@"r"] ? 106 : 111;
     [self command:c];

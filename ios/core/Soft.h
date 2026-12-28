@@ -12,5 +12,5 @@ public:
 private:
     void view(int w, int h, bool space, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, const Graphs *plots); std::vector<uint32_t> whole;
     void band(int i, int bands, int w, int h, int n, Trail *t, bool flat, const Settings &set, const Graphs *plots);
-    std::vector<u8> ring; std::vector<uint32_t> photo; int photoW = 0, photoH = 0; Quads q; std::vector<float> xy; std::vector<uint32_t> col;
+    std::vector<u8> ring; std::vector<uint32_t> photo, under; int photoW = 0, photoH = 0; Quads q; std::vector<float> xy; std::vector<uint32_t> col;
 };

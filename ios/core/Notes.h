@@ -228,6 +228,14 @@ struct Source {
     static i64 var(Tape &k, bool &bad) { i64 v = 0; for (int i = 0; i < 5; i++) { if (k.p >= k.e) { bad = true; return 0; } const int c = *k.p++; v = v << 7 | (c & 127); if (c < 128) return v; } return v; }
     static int over(Tape &k) { k.p = k.e; k.at = k.end; return -1; }
     bool delta(Tape &k) const { fill(k); if (k.p >= k.e) return false; bool bad = false; const i64 d = var(k, bad); if (bad || k.p >= k.e) { over(k); return false; } k.tick += d; return k.tick < LONGEST; }
+    /// A note's beginning or end, and the delta after it, where that is as simple as nearly always: the same as event and delta. False: nothing was read, those have to.
+    static inline __attribute__((always_inline)) bool note(Tape &k, int &st, int &d1, int &d2) {
+        const u8 *p = k.p; if (k.e - p < 40) return false;
+        int c = *p; if (c >= 128) { if ((c & 0xE0) != 0x80) return false; p++; } else { c = k.run; if ((c & 0xE0) != 0x80) return false; }
+        if ((p[0] | p[1]) & 0x80) return false; 
+        i64 d = p[2]; const u8 *q = p + 3; if (d & 0x80) { if (*q & 0x80) return false; d = (d & 0x7F) << 7 | *q++; } if (k.tick + d >= LONGEST) return false;
+        d1 = p[0]; d2 = p[1]; k.run = st = c; k.p = q; k.tick += d; return true;
+    }
     /// Reads the event after its delta. 1: a channel event (st, d1, d2); 2: tempo or time signature (st its type, d1 its value); 0: another; -1: the track's end, or where it is damaged.
     static int event(Tape &k, int &st, int &d1, int &d2) {
         int c = *k.p++; if (c < 128) { if (!k.run) return over(k); k.p--; c = k.run; }
@@ -909,7 +917,8 @@ struct Feed : Source {
         if (msg) { const u32 ty = msg & 0xF0; if (ty >= 0xB0) set[(msg & 15) * 131 + (ty == 0xB0 ? msg >> 8 & 127 : ty == 0xC0 ? 128 : ty == 0xD0 ? 129 : 130)] = (i32)msg; }
         while (n) {
             const int at = q[0]; Tape &k = tape[at]; if (k.tick != tick) { tick = k.tick; part = s->clock.find(tick, part); time = s->clock.time(tick, part); }
-            int st, d1, d2; const bool good = event(k, st, d1, d2) == 1; if (good) { msg = (u32)(st | d1 << 8 | d2 << 16); track = at; } const bool on = delta(k); if (!on) q[0] = q[--n]; if (n && (!on || k.tick != tick)) down(0); if (good) return;
+            int st, d1, d2; if (note(k, st, d1, d2)) { msg = (u32)(st | d1 << 8 | d2 << 16); track = at; if (k.tick != tick) down(0); return; }
+            const bool good = event(k, st, d1, d2) == 1; if (good) { msg = (u32)(st | d1 << 8 | d2 << 16); track = at; } const bool on = delta(k); if (!on) q[0] = q[--n]; if (n && (!on || k.tick != tick)) down(0); if (good) return;
         }
         more = false; msg = 0;
     }

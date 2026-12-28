@@ -472,17 +472,25 @@ bool Synth::takes(int m, int64_t at, int limit) {
     if ((int64_t)v * limit / 127 > many) echo.heard(key, v, ms); else if (limit <= many || !echo.is(key, v, ms)) { missed[slot]++; return false; }
     c++; t.all++; return true;
 }
-/// Where more notes begin in one block (64 frames) than there may be voices, all but the loudest of them would lose their voice again before it makes a sound: those are left out before that work is done. Gives how many events are left.
+/// Where more notes begin in one block (64 frames) than there may be voices, all but the loudest of them would lose their voice again before it makes a sound: those are left out before that work is done. Those of one key and
+/// channel become one voice first, as loud as they are together (by their power, up to half as loud again as the loudest), so that all keys go on sounding. Gives how many events are left.
 int Synth::thin(int n) {
+    enum { GONE = 1 << 24 }; if (power.empty()) { power.assign(2048, 0); firsts.assign(2048, 0); top.assign(2048, 0); }
     const int p = (int)parts.size(), most = std::max(1, limitNow / p); int o = 0;
     for (int i = 0, j; i < n; i = j) {
         const int b = at_[i] / BLOCK; bool full = false; for (j = i; j < n && at_[j] / BLOCK == b; j++) if ((msg_[j] & 0xF0) == 0x90 && msg_[j] >> 16 > 0 && ++ons[(msg_[j] >> 8 & 127) % p] > most) full = true;
         if (full) {
+            const auto on = [this](int k) { return (msg_[k] & 0xF0) == 0x90 && msg_[k] >> 16 > 0; }; const auto slotAt = [this](int k) { return (msg_[k] & 15) << 7 | (msg_[k] >> 8 & 127); };
+            for (int k = i; k < j; k++) if (on(k)) { const int slot = slotAt(k), v = msg_[k] >> 16 & 127; if (power[slot] == 0) firsts[slot] = k; power[slot] += v * v; top[slot] = std::max(top[slot], v); }
+            for (int k = i; k < j; k++) if (on(k)) {
+                const int slot = slotAt(k); if (firsts[slot] != k) { msg_[k] = GONE | slot; ons[(slot & 127) % p]--; continue; }
+                msg_[k] = (msg_[k] & 0xFFFF) | (int)std::min(std::min(127.0, top[slot] * 1.5), std::sqrt((double)power[slot])) << 16; power[slot] = 0; top[slot] = 0;
+            }
             std::fill(loud.begin(), loud.end(), 0); for (int k = i; k < j; k++) if ((msg_[k] & 0xF0) == 0x90) loud[(msg_[k] >> 8 & 127) % p * 128 + (msg_[k] >> 16 & 127)]++;
             for (int q = 0; q < p; q++) { over[q] = 0; if (ons[q] <= most) continue; int v = 127, left = most; while (v > 0 && loud[q * 128 + v] <= left) left -= loud[q * 128 + v--]; over[q] = v; rest[q] = left; }      // (over: softer ones stay out, and of those as loud as this only so many go in)
         }
         for (int k = i; k < j; k++) {
-            const int m = msg_[k], st = m & 0xF0, v = m >> 16 & 127, slot = (m & 15) << 7 | (m >> 8 & 127);
+            const int m = msg_[k], st = m & 0xF0, v = m >> 16 & 127, slot = (m & 15) << 7 | (m >> 8 & 127); if ((m & GONE) == GONE) { missed[m & 2047]++; continue; }
             if (st == 0x90 && v > 0) { const int q = (m >> 8 & 127) % p; if (full && (v < over[q] || (v == over[q] && rest[q]-- <= 0))) { missed[slot]++; continue; } }
             else if ((st == 0x90 || st == 0x80) && missed[slot] > 0) { missed[slot]--; continue; }
             at_[o] = at_[k]; msg_[o++] = m;

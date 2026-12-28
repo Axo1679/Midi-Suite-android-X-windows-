@@ -18,6 +18,6 @@ shot player
 # (a song of four million notes: all of it in the page file, then in memory)
 WAIT=40 shot page-file --command=914; WAIT=40 shot large --command=915; xcrun simctl spawn "$id" log show --last 4m --style compact --predicate 'eventMessage contains "LARGE"' | tail -3 || true
 shot quality --command=913; shot effects --command=911; shot view-3d --command=203; WAIT=40 shot video-made --command=900; xcrun simctl spawn "$id" log show --last 2m --style compact --predicate 'eventMessage contains "VIDEO"' | tail -4 || true; WAIT=35 shot gpu-cpu --command=909; shot graphics --command=912; shot cpu-drawn --command=910
-shot ticks --command=210; shot both --command=211; shot graphs --command=205; shot pitch --command=114; shot memory --command=530; shot combine --command=510; shot omnimidi-settings --command=521; shot omnimidi-lists --command=520; shot settings-3d --command=204; shot video --command=3
+shot ticks --command=210; shot both --command=211; shot front --command=213; shot graphs --command=205; shot pitch --command=114; shot memory --command=530; shot combine --command=510; shot omnimidi-settings --command=521; shot omnimidi-lists --command=520; shot settings-3d --command=204; shot video --command=3
 v="$(xcrun simctl get_app_container "$id" com.midisuite.ios data)/Documents/Videos"; ls -l "$v" || true; for f in "$v"/*.mp4; do echo "VIDEO $f"; file "$f"; mdls -name kMDItemDurationSeconds -name kMDItemPixelHeight -name kMDItemCodecs "$f" || true; done
 cp ~/Library/Logs/DiagnosticReports/MidiSuite*.ips build/shots/ 2>/dev/null || true

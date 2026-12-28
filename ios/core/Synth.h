@@ -57,6 +57,6 @@ private:
     SynthSettings set, next; std::mutex m; std::atomic<bool> changed{false}; std::shared_ptr<FontList> newFonts; void take();
     /// The notes a part took in the last second, by millisecond.
     struct Taken { int ms[1000] = {}; int all = 0; int64_t at = -1; };
-    std::vector<Taken> took; std::vector<int> missed; int64_t frame = 0; Echo echo; bool takes(int m, int64_t at, int limit); int thin(int n); void forget(); std::vector<int> ons, over, rest, loud;      // (missed: by channel and key, notes left out whose ends are still to come)
+    std::vector<Taken> took; std::vector<int> missed; int64_t frame = 0; Echo echo; bool takes(int m, int64_t at, int limit); int thin(int n); void forget(); std::vector<int> ons, over, rest, loud; std::vector<int64_t> power; std::vector<int> firsts, top;      // (missed: by channel and key, notes left out whose ends are still to come)
     std::vector<int> at_, msg_; int limitNow; std::atomic<double> load_{0}; std::atomic<int> sounding{0};
 };
