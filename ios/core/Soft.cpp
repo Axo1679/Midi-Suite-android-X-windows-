@@ -22,6 +22,7 @@ void Soft::frame(int w, int h, Scene *s, Trail *t, const Song *song, int64_t tim
 void Soft::view(int w, int h, bool space, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, const Graphs *plots) {
     const int n = song ? std::max(1, std::min(4, ssaa)) : 1; used = std::max(used, n); pix.resize((size_t)w * h); const bool flat = song && !space && s;
     if (space) { t->gloss = 0; t->build(set.trail, set.view, w, h, time); } else if (flat) { s->gloss = 0; s->build(q, set.view, w * n, h * n, n, time); }
+    skin = flat && q.skin ? q.skin->pixels(true) : nullptr; if (skin && skin->empty()) skin = nullptr;
     const int bands = std::max(drawers().size * 3, (int)((int64_t)w * h * n * n * 8 >> 24) + 1); drawers().run(bands, [&](int i) { band(i, bands, w, h, n, space ? t : nullptr, flat, set, plots); });
 }
 /// Some of the frame's rows, from the background to the graphs.
@@ -39,7 +40,7 @@ void Soft::band(int i, int bands, int w, int h, int n, Trail *t, bool flat, cons
         if (t->auraFirst) glow(R_GLOW);
         rmesh(&b, t->keys.xyz.data(), t->keys.abgr.data(), t->keys.n, t->camera, R_LESS, nullptr, 0);
         if (!t->auraFirst) glow(R_GLOW);
-    } else if (flat) rquads(&b, q.xy.data(), q.abgr.data(), q.n, R_SOLID);
+    } else if (flat && skin) rpictures(&b, q.xy.data(), q.abgr.data(), q.uv.data(), q.n, skin->data(), q.skin->w, q.skin->h); else if (flat) rquads(&b, q.xy.data(), q.abgr.data(), q.n, R_SOLID);
     if (n > 1) rmean(&o, b.pix, n);
     if (plots) rquads(&o, xy.data(), col.data(), (int)plots->argb.size(), R_TIMES);
 }

@@ -36,7 +36,7 @@ void Painter::unseen(int w, int h, Scene *s, Trail *t, const Song *song, int64_t
     if (spare.w != w || spare.h != h) { spare.free(); if (!spare.make(w, h)) return; }
     frame(spare.id, w, h, s, t, song, time, density, set, ssaa); glFinish();
 }
-Painter::~Painter() { spare.free(); under.free(); low.free(); for (int i = 0; i < 2; i++) { bigs[i].free(); plains[i].free(); } glDeleteTextures(1, &ring); if (shown) glDeleteTextures(1, &shown); if (photo) glDeleteTextures(1, &photo); for (unsigned p : programs) glDeleteProgram(p); }
+Painter::~Painter() { spare.free(); under.free(); low.free(); for (int i = 0; i < 2; i++) { bigs[i].free(); plains[i].free(); } glDeleteTextures(1, &ring); if (skinTexture) glDeleteTextures(1, &skinTexture); if (shown) glDeleteTextures(1, &shown); if (photo) glDeleteTextures(1, &photo); for (unsigned p : programs) glDeleteProgram(p); }
 
 void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa, Early::Shot *early) {
     if (lean > 0 && song) {
@@ -71,7 +71,7 @@ void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Son
 }
 /// One of the two views, w x h pixels of target from X, Y on (from its lower left corner). me: which buffers it has; part: target is black already, and holds the other view too.
 void Painter::view(int me, unsigned target, int X, int Y, int w, int h, bool space, bool part, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, Early::Shot *early) {
-    Buf &big = bigs[me], &plain = plains[me]; const unsigned end = target; int x0 = X, y0 = Y; bool more = song && set.look.after() && (space || Both::way(set) != Both::FRONT);        // (what is done with the whole picture is done once)
+    const LookSettings look = song && !space && lean >= 0 ? set.lit() : set.look; Buf &big = bigs[me], &plain = plains[me]; const unsigned end = target; int x0 = X, y0 = Y; bool more = song && look.after() && (space || Both::way(set) != Both::FRONT || look.bloom != set.look.bloom);        // (what is done with the whole picture is done once)
     if (more) { if (plain.w != w || plain.h != h) { plain.free(); more = plain.make(w, h); } if (more) { target = plain.id; x0 = y0 = 0; } } else plain.free();
     int n = 1, W = w, H = h;
     if (song) for (n = std::max(1, std::min(+MOST, ssaa)); n > 1; n--) {
@@ -92,15 +92,28 @@ void Painter::view(int me, unsigned target, int X, int Y, int w, int h, bool spa
         else if (s) { s->gloss = set.look.shine(); if (!e) s->build(q, set.view, w * n, h * n, n, time); if (!part) began = seconds(); quads(w * n, h * n, e ? e->q : q); if (set.look.sparks || set.look.keys) { Sparks &f = e ? e->flat : sparks(1, s->from()); if (!e) f.flat(*s, set.view, set.look, time); const float m[] = { 2.f / (w * n), 0, 0, 0, 0, -2.f / (h * n), 0, 0, 0, 0, 1, 0, -1, 1, 0, 1 }; dots(f.dots, m); } }
     }
     if (n > 1) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(more ? 0 : X, more ? 0 : Y, w, h); if (W == w * n && H == h * n) mean(n, big); else shrink((double)W / w, big); }
-    if (more) after(end, plain.texture, X, Y, w, h, set.look);
+    if (more) after(end, plain.texture, X, Y, w, h, look);
 }
 static void draw(int parts, const float *p, const uint32_t *c) {
     glEnableVertexAttribArray(POS); glEnableVertexAttribArray(COL); glVertexAttribPointer(POS, parts, GL_FLOAT, GL_FALSE, 0, p); glVertexAttribPointer(COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, c);
 }
+/// s, one of the Synthesia view's pictures, is there to draw with.
+bool Painter::skin(const Skin &s) {
+    if (!skinProg) skinProg = program("attribute vec2 p; attribute vec4 c; attribute vec2 u; uniform vec2 s; varying mediump vec4 v; varying highp vec2 t; void main() { v = c; t = u; gl_Position = vec4(p.x * s.x - 1.0, 1.0 - p.y * s.y, 0.0, 1.0); }",
+        "precision mediump float; varying mediump vec4 v; varying highp vec2 t; uniform sampler2D skin; void main() { vec4 x = texture2D(skin, t);"
+        " if (v.a > 0.625) gl_FragColor = vec4(v.rgb * x.rgb, 1.0) * (x.a * (1.0 - (1.0 - v.a) * 4.04762)); else if (v.a > 0.375) gl_FragColor = vec4(v.rgb * x.rgb * x.a, 0.0);"
+        " else gl_FragColor = vec4(mix(2.0 * x.rgb * v.rgb, 1.0 - 2.0 * (1.0 - x.rgb) * (1.0 - v.rgb), step(0.5, x.rgb)), 1.0) * (x.a * (1.0 - v.a * 4.04762)); }");
+    glActiveTexture(GL_TEXTURE0); if (skinTexture && skinOf == &s) { glBindTexture(GL_TEXTURE_2D, skinTexture); return true; }
+    const auto b = s.pixels(false); if (b->empty()) return false; if (!skinTexture) glGenTextures(1, &skinTexture); glBindTexture(GL_TEXTURE_2D, skinTexture); smooth(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, s.w, s.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, b->data()); skinOf = &s; return true;
+}
 void Painter::quads(int w, int h, const Quads &q) {
-    glUseProgram(prog); glUniform2f(glGetUniformLocation(prog, "s"), 2.f / w, 2.f / h);
-    for (int at = 0; at < q.n; at += BATCH) { const int n = std::min(BATCH, q.n - at); draw(2, &q.xy[at * 8], &q.abgr[at * 4]); glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, idx.data()); }
-    glDisableVertexAttribArray(POS); glDisableVertexAttribArray(COL);
+    const int first = q.skin && skin(*q.skin) ? std::min(q.plain, q.n) : q.n; if (first > 0) quads(w, h, q, 0, first, false); if (first < q.n) quads(w, h, q, first, q.n, true);
+}
+void Painter::quads(int w, int h, const Quads &q, int from, int end, bool pictures) {
+    const unsigned by = pictures ? skinProg : prog; glUseProgram(by); glUniform2f(glGetUniformLocation(by, "s"), 2.f / w, 2.f / h);
+    if (pictures) { glEnableVertexAttribArray(UV); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
+    for (int at = from; at < end; at += BATCH) { const int n = std::min(BATCH, end - at); draw(2, &q.xy[at * 8], &q.abgr[at * 4]); if (pictures) glVertexAttribPointer(UV, 2, GL_FLOAT, GL_FALSE, 0, &q.uv[at * 8]); glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, idx.data()); }
+    if (pictures) { glDisableVertexAttribArray(UV); glDisable(GL_BLEND); } glDisableVertexAttribArray(POS); glDisableVertexAttribArray(COL);
 }
 /// The graphs, see-through, over the picture.
 void Painter::plots(int w, int h) {

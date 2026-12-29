@@ -177,6 +177,8 @@ static const int MOST[2] = { 24, 100 };
         case 3: line({ c, c - u * 0.8, c, c + u * 0.8, c - u, c }); [p closePath]; line({ c + u, c - u * 0.8, c + u, c + u * 0.8, c, c }); [p closePath]; break;
         case 4: line({ c, c - u * 0.8, c, c + u * 0.8, c + u, c }); [p closePath]; line({ c - u, c - u * 0.8, c - u, c + u * 0.8, c, c }); [p closePath]; break;
         case 6: line({ c - u, c + u * 0.45, c - u * 0.35, c - u * 0.9, c + u * 0.35, c - u * 0.9, c + u, c + u * 0.45 }); [p closePath]; line({ c, c - u * 0.9, c, c + u * 0.45 }); [p stroke]; box(c - u * 1.15, c + u * 0.45, c + u * 1.15, c + u * 0.95); return;       // (notes running away from a keyboard)
+        case 11: { const CGFloat at[3][3] = { { -0.95, -1, 1.05 }, { -0.27, -0.45, 0.75 }, { 0.4, -0.95, 0.75 } };       // (round notes that fall on keys)
+            for (const auto &n : at) [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(c + u * n[0], c + u * n[1], u * 0.55, u * n[2]) cornerRadius:u * 0.14] fill]; for (int i = 0; i < 4; i++) UIRectFill(CGRectMake(c - u + i * u * 0.52, c + u * 0.5, u * 0.4, u * 0.5)); return; }
         case 8: line({ c, c - u, c + u * 0.9, c - u * 0.5, c + u * 0.9, c + u * 0.5, c, c + u, c - u * 0.9, c + u * 0.5, c - u * 0.9, c - u * 0.5 }); [p closePath]; line({ c - u * 0.9, c - u * 0.5, c, c, c + u * 0.9, c - u * 0.5 }); line({ c, c, c, c + u }); [p stroke]; return;       // (a block)
         case 7: { const CGFloat t[] = { 0.1, -0.5, 0.2, -0.9 }; for (int i = 0; i < 4; i++) { const CGFloat x = c - u + i * u * 0.52; box(x, c + u * t[i], x + u * 0.36, c + u * 0.9); } return; }       // (a graph)
         default: {
@@ -234,7 +236,7 @@ static void nameDevice() {
 }
 
 @implementation Screen {
-    Picture *_picture; Words *_box, *_plots; UIView *_main; Column *_tools; Flow *_flow; Row *_menus; Icon *_play, *_pause, *_mute, *_twin, *_deep, *_solid, *_graphs, *_tones; Bar *_vol, *_speed, *_notes, *_pos; Num *_speedBox, *_notesBox; PrefsPage *_prefs; Cover *_loading; UILabel *_loadText; LoadPic *_loadPic; UIView *_panel; CGFloat _over; NSTimer *_timer; UIView *_top;
+    Picture *_picture; Words *_box, *_plots; UIView *_main; Column *_tools; Flow *_flow; Row *_menus; Icon *_play, *_pause, *_mute, *_twin, *_falls, *_deep, *_solid, *_graphs, *_tones; Bar *_vol, *_speed, *_notes, *_pos; Num *_speedBox, *_notesBox; PrefsPage *_prefs; Cover *_loading; UILabel *_loadText; LoadPic *_loadPic; UIView *_panel; CGFloat _over; NSTimer *_timer; UIView *_top;
     std::shared_ptr<Song> _song; std::unique_ptr<Player> _player; std::unique_ptr<Output> _out; std::string _stat[Stats::LINES]; Graphs::Live _live; const void *_of; double _rate, _plotted, _waitFrom, _told; BOOL _start; BOOL _full, _forFonts; std::atomic<int> _load; std::shared_ptr<std::atomic<bool>> _stop; NSFileCoordinator *_waiting; std::unique_ptr<Player> _tryPlayer; std::unique_ptr<Output> _tryOut; int _tries;
 }
 - (void)viewDidLoad {
@@ -244,7 +246,7 @@ static void nameDevice() {
     _box.draw = ^(CGSize z) { [me drawBox:z]; }; _plots.draw = ^(CGSize z) { [me drawPlots]; };
     UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]; t.numberOfTapsRequired = 2; [_picture addGestureRecognizer:t];
     Fonts::changed = [me] { Screen *s = me; if (!s) return; if (s->_player && !Fonts::loading) s->_player->fonts(Fonts::now); if (s->_prefs) [NSNotificationCenter.defaultCenter postNotificationName:@"fonts" object:nil]; };
-    nameDevice();
+    nameDevice(); for (int i = 0; i < Skin::FILES; i++) { NSData *d = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:[@"synthesia-" stringByAppendingString:@(Skin::name(i))] ofType:@"bin"]]; if (d.length) Skin::add(i, (const u8 *)d.bytes, d.length); }
     [self rebuild]; _timer = [NSTimer timerWithTimeInterval:1 / 15.0 target:self selector:@selector(tick) userInfo:nil repeats:YES]; [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
     NSNotificationCenter *n = NSNotificationCenter.defaultCenter; [n addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil]; [n addObserver:self selector:@selector(route:) name:AVAudioSessionRouteChangeNotification object:nil]; [n addObserver:self selector:@selector(lost) name:AVAudioSessionMediaServicesWereResetNotification object:nil];
 }
@@ -266,7 +268,7 @@ static void nameDevice() {
     _speedBox = [[Num alloc] initWith:100 low:5 high:1600 act:nil]; _speedBox.accessibilityLabel = @"Playback speed"; _speedBox.done = ^{ Screen *s = me; if (s) { const double v = s->_speedBox.text.doubleValue; [s setSpeed:v > 0 ? v / 100 : s->_rate]; } }; [r add:_speedBox width:76]; [f add:r width:0];
     r = [Row new]; [r add:text(@"Notes:") width:0]; _notes = [[Bar alloc] initWith:1000 value:Speeds::noteSlider(S.view.noteSpeed) name:@"Note speed" changed:^(int v) { S.view.noteSpeed = abs(v - 500) < 23 ? 0.06 : Speeds::note(v); Screen *s = me; [s numbers]; if (s) [s->_picture redraw]; }]; [r add:_notes width:150];
     _notesBox = [[Num alloc] initWith:1 low:0 high:1000 act:nil]; _notesBox.accessibilityLabel = @"Note speed"; _notesBox.done = ^{ Screen *s = me; if (s) { const double v = s->_notesBox.text.doubleValue; [s setNotes:v > 0 ? 0.06 / v : S.view.noteSpeed]; } }; [r add:_notesBox width:76]; [f add:r width:0];
-    _deep = [[Icon alloc] initWith:6 say:@"3D view (MIDITrail)" act:^{ [me command:203]; }]; [f add:_deep width:0]; _graphs = [[Icon alloc] initWith:7 say:@"Graphs" act:^{ S.graphs.on = !S.graphs.on; [me seen]; }]; _solid = [[Icon alloc] initWith:8 say:@"3D notes (MIDITrail)" act:^{ S.trail.box = !S.trail.on || !S.trail.box; if (!S.trail.on) S.both = false; S.trail.on = true; [me seen]; }]; [f add:_solid width:0]; _twin = [[Icon alloc] initWith:10 say:@"Both views (PFA and MIDITrail)" act:^{ [me both:Both::way(S) == Both::OFF two:S.two]; }]; [f add:_twin width:0]; [f add:_graphs width:0]; _tones = [[Icon alloc] initWith:9 say:@"Pitch and semitones" act:^{ [me pitch]; }]; [f add:_tones width:0];
+    _deep = [[Icon alloc] initWith:6 say:@"3D view (MIDITrail)" act:^{ [me command:203]; }]; [f add:_deep width:0]; _graphs = [[Icon alloc] initWith:7 say:@"Graphs" act:^{ S.graphs.on = !S.graphs.on; [me seen]; }]; _solid = [[Icon alloc] initWith:8 say:@"3D notes (MIDITrail)" act:^{ S.trail.box = !S.trail.on || !S.trail.box; if (!S.trail.on) S.both = false; S.trail.on = true; [me seen]; }]; [f add:_solid width:0]; _twin = [[Icon alloc] initWith:10 say:@"Both views (PFA and MIDITrail)" act:^{ [me both:Both::way(S) == Both::OFF two:S.two]; }]; [f add:_twin width:0]; _falls = [[Icon alloc] initWith:11 say:@"Synthesia view" act:^{ [me falling:!(S.view.falling && Both::flat(S)) neon:S.view.neon]; }]; [f add:_falls width:0]; [f add:_graphs width:0]; _tones = [[Icon alloc] initWith:9 say:@"Pitch and semitones" act:^{ [me pitch]; }]; [f add:_tones width:0];
     _tools = [Column new]; _tools.pad = UIEdgeInsetsMake(0, 8, 0, 8); [_tools add:f top:0]; _pos = [[Bar alloc] initWith:10000 value:0 name:@"Position" changed:nil];
     _pos.released = ^(int v) { Screen *s = me; if (s && s->_player) { Player &p = *s->_player; p.seek(p.startUs() + (int64_t)((p.endUs() - p.startUs()) * (v / 10000.0))); [s shown]; } }; [_tools add:_pos top:0]; [_main addSubview:_tools];
     [_main addSubview:_picture]; [_main addSubview:_plots]; [_main addSubview:_box]; _panel = nil; if (S.glass) { _panel = glass(24); [_main insertSubview:_panel atIndex:0]; [_main sendSubviewToBack:_picture]; } [self.view insertSubview:_main atIndex:0]; [self numbers]; [self volume]; [self seen]; [self setNeedsStatusBarAppearanceUpdate];
@@ -383,8 +385,10 @@ static void nameDevice() {
 - (void)limits { if (!_player) return; const int least = S.velFloor ? S.minVel : 0; const bool other = _player->minVelocity != least || _player->collapse != S.collapse || _player->arts.how != S.arts; _player->minVelocity = least; _player->arts.how = S.arts; _player->collapse = S.collapse; _player->degradeOn = S.prerender && S.degrade; _player->maxCpu = S.prerender ? 0 : S.synth.maxCpu; if (other) _player->refresh(); }
 /// Both views at once, or the 3D view alone.
 - (void)both:(BOOL)on two:(int)two { S.both = on; if (on) { S.trail.on = true; S.two = two; } [self viewed]; }
-- (void)viewed { [self seen]; if (_prefs && _prefs.now == 5) [_prefs tab:5]; }
-- (void)seen { _deep.lit = S.trail.on; _twin.lit = Both::way(S) != Both::OFF; _solid.lit = S.trail.on && S.trail.box; _graphs.lit = S.graphs.on; [self toned]; [self.view setNeedsLayout]; [self shown]; }
+/// The flat view as a falling-notes piano, or as Piano From Above; it is shown then, alone if there was only the 3D view.
+- (void)falling:(BOOL)on neon:(BOOL)neon { S.view.falling = on; S.view.neon = neon; if (!Both::flat(S)) S.trail.on = false; [self viewed]; }
+- (void)viewed { [self seen]; if (_prefs && (_prefs.now == 5 || _prefs.now == 0 || _prefs.now == 11)) [_prefs tab:_prefs.now]; }
+- (void)seen { _deep.lit = S.trail.on; _twin.lit = Both::way(S) != Both::OFF; _falls.lit = S.view.falling && Both::flat(S); _solid.lit = S.trail.on && S.trail.box; _graphs.lit = S.graphs.on; [self toned]; [self.view setNeedsLayout]; [self shown]; }
 - (void)toned { _tones.lit = S.synth.transpose != 0 || S.synth.cents != 0; }
 - (void)pitch {
     Column *c = [Column new]; __block Cover *v; UILabel *h = text(@"Pitch and semitones"); h.font = [UIFont boldSystemFontOfSize:17]; [c add:h top:0]; [c add:[[PitchView alloc] initWithScreen:self] top:10];
@@ -418,7 +422,7 @@ static void nameDevice() {
 - (void)addFonts { [self pick:YES]; }
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)u { [self got:u]; }
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentAtURL:(NSURL *)u { if (@available(iOS 11.0, *)) return; [self got:@[ u ]]; }
-- (void)got:(NSArray<NSURL *> *)u { if (!u.count) return; if (_forFonts) [self import:u]; else [self openURL:u[0]]; }
+- (void)got:(NSArray<NSURL *> *)u { if (!u.count) return; NSString *end = u[0].pathExtension.lowercaseString; if (_forFonts && !(u.count == 1 && ([end hasPrefix:@"mid"] || [end isEqualToString:@"kar"]))) [self import:u]; else [self openURL:u[0]]; }
 - (void)import:(NSArray<NSURL *> *)all {
     [self showLoading:@"Adding SoundFonts..."]; const int id = ++_load;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -429,8 +433,8 @@ static void nameDevice() {
 - (void)openURL:(NSURL *)u {
     // (what a file is tells its beginning, and where that can't be read yet, its name)
     char b[16] = {}; int64_t size = -1; const BOOL open = [u startAccessingSecurityScopedResource]; if (FILE *f = fopen(u.fileSystemRepresentation, "rb")) { if (fread(b, 1, 16, f) < 12) memset(b, 0, 16); fseeko(f, 0, SEEK_END); size = ftello(f); fclose(f); } if (open) [u stopAccessingSecurityScopedResource];
-    NSString *end = u.pathExtension.lowercaseString; const bool named = [end isEqualToString:@"sf2"] || [end isEqualToString:@"sf2v2"], song = !memcmp(b, "MThd", 4) || (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "RMID", 4));
-    if (named && !song) {
+    NSString *end = u.pathExtension.lowercaseString; const bool named = [end isEqualToString:@"sf2"] || [end isEqualToString:@"sf2v2"], font = !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "sfbk", 4), song = !memcmp(b, "MThd", 4) || (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "RMID", 4));
+    if ((named || font) && !song) {
         [Home.now show:2 page:0]; Fonts::edit = Fonts::active;      // (to the list that plays)
         // (one that is there already is only turned on)
         FontLine l; l.name = u.lastPathComponent.UTF8String; File *there = nullptr; try { there = new File(Fonts::path(l)); } catch (const std::exception &) { } const bool same = there && size > 0 && there->size == size; delete there;
@@ -458,13 +462,13 @@ static void nameDevice() {
         const bool can = access(u.fileSystemRepresentation, R_OK) == 0; if (open) [u stopAccessingSecurityScopedResource];
         // (what is played is read from the file that is open now)
         dropCopy(u);
-        if (!got && !cut && !filesByCopy && !can) { filesByCopy = YES; why = @"iPadOS doesn't let MIDI Suite read this file where it is. Choose it once more: this time MIDI Suite will ask for a copy of it."; }
+        if (!got && !cut && !can) why = @"iPadOS doesn't let MIDI Suite read this file where it is. Open it from inside MIDI Suite instead: File, Play Song. That makes a copy, which always works.";
         if (!got && !why && !cut) why = e.localizedDescription ?: @"The file could not be read.";
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_load != id) return;
             busy(nil); if (cut) { [self showLoading:nil]; return; }
             if (!got) { [self showLoading:nil]; tell([NSString stringWithFormat:@"Can't open %@", name], why); return; }
-            [self closeSong]; self->_song = got; [self->_picture song:got]; [self.view layoutIfNeeded]; [self->_picture warm]; self.title = ns(got->name); [self make:0 has:NO paused:!start || S.startPaused]; if (!self->_start) [self showLoading:nil];
+            [self closeSong]; self->_song = got; [self->_picture song:got]; [self.view layoutIfNeeded]; [self->_picture warm]; self.title = ns(got->name); crashNote([NSString stringWithFormat:@"Song: %@ (%lld notes, %d tracks)", self.title, (long long)got->notes, (int)got->tracks]); [self make:0 has:NO paused:!start || S.startPaused]; if (!self->_start) [self showLoading:nil];
         });
     });
 }
@@ -492,9 +496,9 @@ static void nameDevice() {
     switch (n) {
         case 0: a = _player ? @[ @"Play Song...", @"Play the demo song", @"Close File", @"Render Song to Video..." ] : @[ @"Play Song...", @"Play the demo song" ]; break;
         case 1: a = @[ @"Play/Pause", @"Stop", @"Skip Fwd", @"Skip Back", @"Faster Playback", @"Slower Playback", @"Reset", @"Faster Notes", @"Slower Notes", @"Volume Up", @"Volume Down", @"Mute", @"Semitone Up", @"Semitone Down", @"Pitch and Semitones..." ]; break;
-        case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit...", tick(!S.view.ticks, @"Time based note timing"), tick(S.view.ticks, @"Tick based note timing"), tick(Both::way(S) == Both::SIDE, @"Both views, side by side"), tick(Both::way(S) == Both::OVER, @"Both views, one above the other"), tick(Both::way(S) == Both::FRONT, @"Both views, MIDITrail in front of PFA") ]; break;
+        case 2: a = @[ tick(S.keepToolbar, @"Playback toolbar in full screen"), tick(S.view.keyboard, @"Keyboard"), @"Full Screen", tick(S.trail.on, @"3D view (MIDITrail)"), @"3D view settings...", tick(S.graphs.on, @"Graphs"), @"Graphs settings...", @"Anti-aliasing (SSAA)...", @"Frame rate limit...", tick(!S.view.ticks, @"Time based note timing"), tick(S.view.ticks, @"Tick based note timing"), tick(!S.view.falling && Both::way(S) == Both::SIDE, @"PFA and MIDITrail, side by side"), tick(!S.view.falling && Both::way(S) == Both::OVER, @"PFA and MIDITrail, one above the other"), tick(!S.view.falling && Both::way(S) == Both::FRONT, @"MIDITrail in front of PFA"), tick(S.view.falling && !S.view.neon && Both::flat(S), @"Synthesia view, classic"), tick(S.view.falling && S.view.neon && Both::flat(S), @"Synthesia view, neon"), tick(S.view.falling && Both::way(S) == Both::SIDE, @"Synthesia and MIDITrail, side by side"), tick(S.view.falling && Both::way(S) == Both::OVER, @"Synthesia and MIDITrail, one above the other"), tick(S.view.falling && Both::way(S) == Both::FRONT, @"MIDITrail in front of Synthesia"), @"Synthesia settings..." ]; break;
         case 3: a = @[ @"Preferences..." ]; break;
-        default: [self about]; return;
+        default: a = @[ @"About MIDI Suite...", @"Crash log..." ]; break;
     }
     choose(at, nil, a, ^(int i) { if (i >= 0) [self command:n * 100 + i]; });
 }
@@ -523,12 +527,20 @@ static void nameDevice() {
         case 107: [self setNotes:S.view.noteSpeed / 1.1]; break; case 108: [self setNotes:S.view.noteSpeed * 1.1]; break;
         case 109: S.volume = MIN(1, S.volume + 0.1); [self volume]; break; case 110: S.volume = MAX(0, S.volume - 0.1); [self volume]; break; case 111: S.mute = !S.mute; [self volume]; break; case 112: [self step:1]; break; case 113: [self step:-1]; break; case 114: [self pitch]; break;
         case 200: S.keepToolbar = !S.keepToolbar; [self.view setNeedsLayout]; break; case 201: S.view.keyboard = !S.view.keyboard; [self seen]; break; case 202: [self full:YES]; break;
-        case 203: S.both = false; S.trail.on = !S.trail.on; [self viewed]; break; case 211: case 212: case 213: [self both:Both::way(S) != c - 210 two:c - 210]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break; case 209: S.view.ticks = false; [self seen]; break; case 210: S.view.ticks = true; [self seen]; break;
+        case 203: S.both = false; S.trail.on = !S.trail.on; [self viewed]; break; case 214: case 215: { const bool neon = c == 215; [self falling:!(S.view.falling && S.view.neon == neon && Both::flat(S)) neon:neon]; break; } case 211: case 212: case 213: case 216: case 217: case 218: { const bool falls = c > 215, on = Both::way(S) != c - (falls ? 215 : 210) || S.view.falling != falls; S.view.falling = falls; [self both:on two:c - (falls ? 215 : 210)]; break; } case 219: [self prefs:11]; break; case 204: [self prefs:5]; break; case 205: S.graphs.on = !S.graphs.on; [self seen]; break; case 206: [self prefs:6]; break; case 207: [self prefs:S.trail.on ? 5 : 0]; break; case 208: [self prefs:3]; break; case 209: S.view.ticks = false; [self seen]; break; case 210: S.view.ticks = true; [self seen]; break;
         case 309: [self prefs:9]; break; case 909: S.synth.gpu = true; [self heard:YES]; [self prefs:9]; [_prefs compare]; break; case 910: S.cpuDraw = true; [self seen]; break; case 911: S.cpuDraw = false; S.trail.on = S.look.bloom = S.look.rays = true; [self seen]; break; case 912: [self prefs:10]; break; case 913: S.trail.on = false; S.look.preset(4); [self seen]; break; case 914: case 915: [self large:c == 914]; break;       // (909 to 915: for the test run)
-        case 300: [self prefs:0]; break; case 301: [Home.now show:2 page:0]; break; case 302: [Home.now show:2 page:1]; break; case 400: [self about]; break;
+        case 300: [self prefs:0]; break; case 301: [Home.now show:2 page:0]; break; case 302: [Home.now show:2 page:1]; break; case 400: [self about]; break; case 401: [self crashes:nil]; break; case 920: crashNote(@"The test of the crash log"); *(volatile int *)16 = 1; break;
         default: break;
     }
     saveSettings();
+}
+/// The crash log, and a way to send it. (Share needs a place to point at)
+- (void)crashes:(UIView *)at {
+    NSString *t = crashLog(); if (!t.length) { tell(@"Crash log", @"No crash has been written down. If MIDI Suite crashes, the next start puts what is known about it here, and into \"Crash log.txt\" in the Files app, On My iPad > MIDI Suite."); return; }
+    Column *c = [Column new]; __block Cover *v; UILabel *h = text(@"Crash log"); h.font = [UIFont boldSystemFontOfSize:17]; [c add:h top:0]; [c add:note(@"The newest one is first. The same text is in \"Crash log.txt\" in the Files app, On My iPad > MIDI Suite.") top:6]; [c add:note(t.length > 12000 ? [[t substringToIndex:12000] stringByAppendingString:@"\n..."] : t) top:10];
+    Row *r = [Row new]; __block __weak Btn *from; Btn *send = [[Btn alloc] initWith:@"Share..." act:^{ UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[ crashFile() ] applicationActivities:nil]; a.popoverPresentationController.sourceView = from; a.popoverPresentationController.sourceRect = from.bounds; [front() presentViewController:a animated:YES completion:nil]; }]; from = send;
+    [r add:send width:-1]; [r add:[[Btn alloc] initWith:@"Clear" act:^{ [NSFileManager.defaultManager removeItemAtURL:crashFile() error:nil]; [v removeFromSuperview]; v = nil; }] width:-1]; [r add:[[Btn alloc] initWith:@"Close" act:^{ [v removeFromSuperview]; v = nil; }] width:-1]; [c add:r top:14];
+    v = [[Cover alloc] initWith:c width:640]; v.frame = self.view.bounds; v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight; [self.view addSubview:v];
 }
 - (void)about {
     NSString *t = [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"about" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil] ?: @""; Column *c = [Column new]; __block Cover *v; UILabel *h = text(@"About MIDI Suite"); h.font = [UIFont boldSystemFontOfSize:17]; [c add:h top:0]; [c add:note(t) top:10];

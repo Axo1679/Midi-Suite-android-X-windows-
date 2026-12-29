@@ -12,12 +12,13 @@ Early::Early(std::shared_ptr<Song> song, const Settings &s, int w, int h, int n,
 }
 Early::~Early() { { std::lock_guard<std::mutex> l(m); over = true; } go.notify_all(); for (std::thread &t : threads) t.join(); }
 void Early::work(size_t me) {
-    Crew::alone() = true; if (Crew::begin) Crew::begin(false); Shot &s = *shots[me]; int64_t passed = 0; const int64_t many = (int64_t)shots.size();
+    Crew::alone() = true; if (Crew::begin) Crew::begin(false); Shot &s = *shots[me]; int64_t passed = 0, moved = 0; const int64_t many = (int64_t)shots.size();
     try {
         for (int64_t f = (int64_t)me; f < frames; f += many) {
             { std::unique_lock<std::mutex> l(m); go.wait(l, [&] { return over || gone > f - many; }); if (over) return; }
             // (the keys of the 3D view move from picture to picture: those that others make are followed)
             if (set.trail.on) for (; passed < f; passed++) s.trail.follow(set.trail, set.view, at(passed));
+            if (Both::flat(set) && set.view.falling && !set.view.neon) { const Both b(Both::way(set), w, h); for (; moved < f; moved++) s.scene.follow(set.view, b.w, b.h, at(moved)); } moved = f + 1;
             passed = f + 1; s.make(set, w, h, n, at(f)); { std::lock_guard<std::mutex> l(m); ready[me] = f; } go.notify_all();
         }
     } catch (...) { { std::lock_guard<std::mutex> l(m); bad = std::current_exception(); } go.notify_all(); }

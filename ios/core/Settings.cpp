@@ -14,6 +14,7 @@ struct Save {
     void operator()(const char *n, int &v) { o += at + n + "=" + std::to_string(v) + "\n"; }
     void operator()(const char *n, double &v) { char b[40]; snprintf(b, sizeof b, "%.17g", v); o += at + n + "=" + b + "\n"; }
     void operator()(const char *n, std::vector<int> &v) { o += at + n + "="; for (int x : v) o += std::to_string(x) + ","; o += "\n"; }
+    void operator()(const char *n, Syn &v) { o += at + n + "=" + v.save() + "\n"; }
 };
 struct Load {
     const std::map<std::string, std::string> &m; std::string at;
@@ -21,6 +22,7 @@ struct Load {
     void operator()(const char *n, bool &v) { if (const char *s = get(n)) v = s[0] == '1'; }
     void operator()(const char *n, int &v) { if (const char *s = get(n)) { char *e; const long x = strtol(s, &e, 10); if (!*e && x >= INT_MIN && x <= INT_MAX) v = (int)x; } }
     void operator()(const char *n, double &v) { if (const char *s = get(n)) { char *e; const double x = strtod(s, &e); if (!*e && std::isfinite(x)) v = x; } }
+    void operator()(const char *n, Syn &v) { if (m.count(at + n)) v.load(m.find(at + n)->second); }
     void operator()(const char *n, std::vector<int> &v) { if (const char *s = get(n)) { std::vector<int> r; char *e; while (*s) { r.push_back((int)strtol(s, &e, 10) & 0xFFFFFF); if (*e != ',') return; s = e + 1; } if (!r.empty() && r.size() <= 128) v = r; } }
 };
 template <class F> void all(Settings &s, F f) { s.own(f); f.at = "view."; s.view.each(f); f.at = "trail."; s.trail.each(f); f.at = "graphs."; s.graphs.each(f); f.at = "look."; s.look.each(f); }

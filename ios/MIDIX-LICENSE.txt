@@ -1,0 +1,80 @@
+MidiX End User License Agreement (EULA)
+
+Developer: CTR495
+Copyright: © 2026 CTR495. All rights reserved.
+Licence: MidiX Proprietary Freeware License
+Licence version: 1.0
+Governing law: Tasmania, Australia, subject to applicable mandatory protections
+Official website: https://getcmdx.dev/midix
+
+1. Acceptance of Agreement
+
+This agreement governs your installation and use of MidiX, except for separately licensed third-party components. MidiX is a standalone application; CMDX is a separate application and is not covered by this agreement. By installing or using MidiX, you agree to this agreement. Visiting the website or downloading MidiX alone does not record acceptance. If you do not agree, do not install or use MidiX. Review this agreement before using a downloaded copy.
+
+Nothing in this agreement excludes or limits rights or remedies that cannot lawfully be excluded or limited. Those mandatory protections take priority wherever they apply.
+
+2. Grant of License
+
+Subject to this agreement, CTR495 grants you a free, non-exclusive, non-transferable licence to download, install and use MidiX for personal use, educational use and internal commercial use. You may install MidiX on multiple computers that you own or are authorised to use. An organisation may permit its personnel to use those installations for its internal activities under this agreement. You may make copies reasonably necessary for those permitted installations and backups.
+
+No licence activation, licence key, subscription or fee is required to use MidiX. There are no trial periods, paid features, premium editions, mandatory payments or paywalls. MidiX is licensed, not sold. This licence does not transfer copyright or grant a right to distribute MidiX to others beyond the permitted installations above.
+
+3. Freeware Commitment
+
+MidiX is distributed completely free of charge and is intended to remain free forever.
+
+The developer does not intend to introduce paid editions, subscriptions, premium features or mandatory payments for MidiX. The permissions granted for this version do not expire after a trial period and do not require payment to continue using it in accordance with this agreement.
+
+Free-of-charge use does not make MidiX open-source software or transfer ownership of its code, branding or other protected materials. Modification and redistribution rights remain subject to section 4 and to applicable law and third-party licences. This commitment does not promise future development, a particular update, continued hosting, support or any minimum period of availability.
+
+4. Restrictions
+
+Except with prior written permission from CTR495, as expressly permitted in section 2, as permitted by applicable mandatory law, or under a third-party component's own licence, you may not:
+
+- Modify MidiX or create derivative versions of its proprietary components.
+- Redistribute MidiX binaries or packages, including by mirroring or bundling them for others.
+- Sell, sublicense or commercially redistribute MidiX.
+- Publish unauthorised modified versions or builds.
+- Repackage MidiX as another product.
+- Claim ownership of MidiX or misrepresent its developer or origin.
+- Remove or alter copyright, ownership or licensing notices.
+
+These restrictions do not prevent you from using MidiX's supported settings or features, or from creating and modifying your own files and output with MidiX. Merely viewing source code that is publicly accessible is not prohibited by this agreement; public availability alone does not grant permission to modify or redistribute proprietary code. You may share links to the official website.
+
+Any statutory rights that cannot lawfully be restricted, including applicable rights concerning interoperability, study, testing or lawful copying, remain available. Separately licensed third-party components may be used, modified and redistributed as their own licences allow; this agreement does not narrow those permissions.
+
+5. Intellectual Property
+
+MidiX and its proprietary components remain the intellectual property of CTR495 or the respective rights holders. All rights not expressly granted are reserved, subject to applicable law. This agreement does not grant ownership of MidiX trademarks, logos or branding. Third-party software and assets retain their respective copyright and licensing terms. You retain rights in your own content and output, subject to any rights in material you use.
+
+6. Updates and Availability
+
+Updates to MidiX, when provided, are free. Future versions are intended to remain free. The developer does not guarantee updates, support, continued downloads or release on any particular schedule. Features, compatibility and system requirements may change in future versions. Any terms accompanying a future version apply to that version subject to applicable law; they do not retroactively impose payment or activation requirements on the use permitted by this agreement.
+
+7. Third-Party Software
+
+MidiX may bundle or use software, libraries, fonts, tools and assets provided by other rights holders. Their separate licences and notices continue to apply. See THIRD-PARTY-NOTICES.txt and the accompanying licence documents in the distribution for the components included in your copy. Optional components may carry additional terms supplied with those components.
+
+This agreement does not replace, override or restrict rights granted by third-party licences, or relieve the developer or users of obligations under those licences. If a term of this agreement conflicts with a third-party licence for a third-party component, that component's licence governs that component.
+
+8. Warranty and Liability
+
+You may have rights, consumer guarantees and remedies under the Australian Consumer Law or other applicable mandatory legislation. Nothing in this agreement excludes, restricts or modifies any guarantee, right, remedy or liability that cannot lawfully be excluded, restricted or modified. Where those protections apply, they prevail over any inconsistent term below.
+
+Subject to those protections and to the extent permitted by law, MidiX is provided as available, without additional voluntary warranties of uninterrupted or error-free operation, suitability for a particular purpose or compatibility with every system. Take reasonable care when using MIDI devices, processing files and installing software, and keep appropriate backups.
+
+Subject to the same protections, liability for indirect or consequential loss that was not reasonably foreseeable is excluded only to the extent permitted by law. This does not limit remedies for a failure to meet an applicable consumer guarantee, or liability for fraud, wilful misconduct or any other conduct where liability cannot lawfully be limited. No term requires you to waive a mandatory remedy or accept a zero-dollar liability cap merely because MidiX is free.
+
+9. Termination
+
+You may stop using MidiX at any time and terminate this licence by removing your copies of its proprietary components, including backups you no longer need. Subject to applicable law, CTR495 may terminate this licence for a material breach by giving notice identifying the breach and a reasonable opportunity to remedy it where it can be remedied. The opportunity and any termination must be reasonable in the circumstances and consistent with mandatory protections.
+
+If termination takes effect, stop using and remove MidiX's proprietary components, except for copies you are legally entitled or required to retain. Termination does not remove accrued rights, mandatory remedies or any independent rights under third-party licences. The ownership and applicable liability provisions continue to operate to the extent relevant and lawful.
+
+10. Contact and Permissions
+
+For permission to modify, redistribute, publish modified builds, sell or repackage MidiX, or for questions about this agreement, visit the official website at https://getcmdx.dev/ or contact the developer at ctr@ctrnode.dev. This address is the existing project contact. Permission must be expressly granted in writing; silence or public access to a download or source file is not permission.
+
+11. Governing Law
+
+This agreement is governed by the laws of Tasmania, Australia. This choice does not deprive you of mandatory protections under the law of another jurisdiction that applies to you, or require you to bring a claim in Tasmania where applicable law gives you a right to bring it elsewhere.

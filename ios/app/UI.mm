@@ -225,12 +225,18 @@ void tell(NSString *title, NSString *message) {
 
 // ------------------------------------------------------------------ choosing files
 
-BOOL filesByCopy = [NSUserDefaults respondsToSelector:NSSelectorFromString(@"lcGuestAppId")];       // (LiveContainer's own addition to that class)
 UIDocumentPickerViewController *filePicker(NSString *type, BOOL more, id<UIDocumentPickerDelegate> to) {
-    // (a whole folder is never handed over as a copy)
-    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[ type ] inMode:filesByCopy && ![type isEqualToString:@"public.folder"] ? UIDocumentPickerModeImport : UIDocumentPickerModeOpen]; p.delegate = to; if (@available(iOS 11.0, *)) p.allowsMultipleSelection = more; return p;
+    // (always a copy of the file, which any app may have: its own place is often closed to apps that were not installed by the App Store. A whole folder is never handed over as a copy)
+    const BOOL folder = [type isEqualToString:@"public.folder"]; UIDocumentPickerViewController *p = nil;
+    if (@available(iOS 14.0, *)) {
+        Class c = NSClassFromString(@"UTType"); NSMutableArray *kinds = [NSMutableArray new];
+        for (NSString *s in folder ? @[ type ] : @[ @"public.item", @"public.data" ]) { id t = [c respondsToSelector:@selector(typeWithIdentifier:)] ? [c performSelector:@selector(typeWithIdentifier:) withObject:s] : nil; if (t) [kinds addObject:t]; }
+        if (kinds.count) p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:kinds asCopy:!folder];
+    }
+    if (!p) p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:folder ? @[ type ] : @[ @"public.item", @"public.data" ] inMode:folder ? UIDocumentPickerModeOpen : UIDocumentPickerModeImport];
+    p.delegate = to; if (@available(iOS 11.0, *)) p.allowsMultipleSelection = more; return p;
 }
 void dropCopy(NSURL *u) {
-    char a[PATH_MAX], b[PATH_MAX]; if (!filesByCopy || !realpath(u.fileSystemRepresentation, a) || !realpath(NSTemporaryDirectory().fileSystemRepresentation, b)) return;
+    char a[PATH_MAX], b[PATH_MAX]; if (!realpath(u.fileSystemRepresentation, a) || !realpath(NSTemporaryDirectory().fileSystemRepresentation, b)) return;
     const size_t n = strlen(b); if (n > 1 && !strncmp(a, b, n)) unlink(a);
 }

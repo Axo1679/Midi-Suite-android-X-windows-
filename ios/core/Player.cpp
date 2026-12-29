@@ -131,7 +131,7 @@ void Player::make() {
         const int unit = song->unit; const int64_t due = lateOf == epoch ? late.load() : INT64_MIN;
         if (!fresh && lead == 0 && due > us) {      // (behind: over what should have been heard already, but for what the notes' ends and the controllers in it change; with some time in hand)
             behind = std::min(behind + 1, 8); us = due + (int64_t)((0.02 + 0.03 * behind) * 1e6 * sp); frac = 0; degraded = std::max(degraded.load(), std::min(1.0, 0.25 * behind));
-            for (; ev.more(); ev.next()) { const int64_t t = ev.time * (int64_t)unit; if (t >= us) break; const int x = (int)ev.msg; if ((x & 0xF0) == 0x90 && (x >> 16) > 0) continue; if (arts.takes(ev.track, ev.msg, t / 1000)) add(0, x); }
+            for (; ev.more(); ev.next()) { const int64_t t = ev.time * (int64_t)unit; if (t >= us) break; const int x = (int)ev.msg; if ((x & 0xF0) == 0x90 && (x >> 16) > 0) continue; if (arts.takes(ev.track, ev.msg, t / 1000)) add(0, x); if (at.size() >= 1u << 18) { at.clear(); msg.clear(); ev.seek(us); chase(ev); std::fill(last.begin(), last.end(), -1); break; } }       // (very many: as after a jump)
         } else if (behind > 0 && bufferedSecs() > 0.3) behind = 0;
         ease(); const bool every = synth.every = arts.how == Arts::OFF;
         const double len = N * 1e6 / rate * sp; const int64_t to = lead == 1 ? to0 : us + (int64_t)(len + frac);
@@ -147,7 +147,8 @@ void Player::make() {
             if (!arts.takes(ev.track, ev.msg, t / 1000)) continue;
             add((int)std::max(0.0, std::min(N - 1.0, (t - us) * 1e-6 * rate / sp)), x);
         }
-        synth.render(at.data(), msg.data(), (int)at.size(), l.data(), r.data(), N);
+        if (at.size() >= 1u << 21) for (size_t i = 0, a = at.size() - 16; i < 16; i++) { at[a + i] = N - 1; msg[a + i] = (int)(0xB0 | i | 123 << 8); }       // (the ends of notes may be among what was left out)
+        synth.render(at.data(), msg.data(), (int)at.size(), l.data(), r.data(), N); if (at.capacity() > 1u << 17 && at.size() < 1u << 14) { std::vector<int>().swap(at); std::vector<int>().swap(msg); }
         if (lead > 0) { lead--; frac = lead == 0 ? 0 : us + len + frac - to; us = to; continue; }
         if (!fl.empty()) { for (int i = 0; i < N; i++) { const float w = (i + 1.f) / N; l[i] = fl[i] + (l[i] - fl[i]) * w; r[i] = fr[i] + (r[i] - fr[i]) * w; } fl.clear(); }
         {

@@ -17,7 +17,7 @@ static NSString *version(void) { return [NSBundle.mainBundle objectForInfoDictio
 void budgets(void) { const int64_t left = leftMemory(), may = ownMemory() + left; Song::memory = MIN(may * 2 / 5, left / 2) >> careful; Song::lack = may / 5; SoundBank::budget = (may / 5) >> careful; }
 void busy(NSString *what) {
     static NSString *now = nil; NSUserDefaults *d = NSUserDefaults.standardUserDefaults; if (!what && !now) return;
-    now = what; if (what) [d setObject:@[ what, @((double)ownMemory()), @((double)leftMemory()) ] forKey:@"busy"]; else [d removeObjectForKey:@"busy"];
+    now = what; if (what) crashNote(what); if (what) [d setObject:@[ what, @((double)ownMemory()), @((double)leftMemory()) ] forKey:@"busy"]; else [d removeObjectForKey:@"busy"];
 }
 NSString *endedAt(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults; if ([[d stringForKey:@"carefulOf"] isEqualToString:version()]) careful = (int)MAX(0, MIN(3, [d integerForKey:@"careful"]));

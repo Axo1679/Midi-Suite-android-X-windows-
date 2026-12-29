@@ -81,6 +81,12 @@ void budgets(void);
 void busy(NSString *what);
 /// What was written down and never taken back, in words for the user; nil: all was well.
 NSString *endedAt(void);
+/// The crash log (Crash.mm): from the start on crashes are written down; gives what to say if the app crashed or was ended last time, or nil.
+NSString *crashWatch(void);
+/// What the app is at, such as the song; and whether it is in front, with what is known now.
+void crashNote(NSString *what); void crashMark(BOOL front);
+/// All of the log, or nil; and its file.
+NSString *crashLog(void); NSURL *crashFile(void);
 /// What the loading window shows; status: said instead of the stage's name.
 @interface LoadPic : UIView
 - (instancetype)initWith:(std::shared_ptr<Loading>)l title:(NSString *)t;

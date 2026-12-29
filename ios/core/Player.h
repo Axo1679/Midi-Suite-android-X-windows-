@@ -45,7 +45,7 @@ private:
     struct Ring { Block *p = nullptr; size_t n = 0; bool file = false; Ring(double ahead, int rate, int64_t us, const std::string &all); ~Ring(); size_t size() const { return n; } Block &operator[](size_t i) const { return p[i]; } };
     /// From when on which song time was heard, at which speed (0: a gap).
     struct Heard { std::atomic<double> at{0}, speed{0}; std::atomic<int64_t> us{0}; std::atomic<uint32_t> epoch{0}; };
-    void make(); void chase(Events &e); void ease(); void jump(int64_t us); void add(int t, int m) { at.push_back(t); msg.push_back(m); } void say(double at, int64_t us, double speed, uint32_t epoch);
+    void make(); void chase(Events &e); void ease(); void jump(int64_t us); void add(int t, int m) { if (at.size() < 1u << 21) { at.push_back(t); msg.push_back(m); } } void say(double at, int64_t us, double speed, uint32_t epoch);
     /// Where the song will be when the sound that is missing now should have been made: the synth goes on from there, for the song does not wait for it.
     std::atomic<int64_t> late{INT64_MIN}; std::atomic<uint32_t> lateOf{0};
     std::shared_ptr<Song> song; Synth synth; const int rate; Ring ring; std::vector<Head> heads;

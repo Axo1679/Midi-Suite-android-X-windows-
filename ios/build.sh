@@ -17,7 +17,7 @@ xcrun strip -x "$app/MidiSuite"
 if [ "$kind" = device ]; then xcrun vtool -set-version-min ios "$oldest" 26.0 -replace -output "$out/newer" "$app/MidiSuite" && mv "$out/newer" "$app/MidiSuite" && chmod +x "$app/MidiSuite" || echo "The version mark could not be set"; fi
 sed "s/MINIMUM/$oldest/" res/Info.plist > "$app/Info.plist"; plutil -convert binary1 "$app/Info.plist"; printf 'APPL????' > "$app/PkgInfo"
 xcrun ibtool --compile "$app/LaunchScreen.storyboardc" res/LaunchScreen.storyboard --minimum-deployment-target 12.0
-cp res/icons/*.png res/about.txt ../assets/aura.raw ../assets/TimGM6mb.sf2 "$app/"; cp ../assets/demo.mid "$app/Godowsky - Study of Chopin Etude Op. 10, No. 1.mid"
+cp res/icons/*.png res/about.txt ../assets/aura.raw res/synthesia-*.bin ../assets/TimGM6mb.sf2 "$app/"; cp ../assets/demo.mid "$app/Godowsky - Study of Chopin Etude Op. 10, No. 1.mid"
 if [ "$kind" = device ]; then
     (cd "$out" && zip -qry -X MidiSuite.ipa Payload); cp "$out/MidiSuite.ipa" build/MidiSuite.ipa; ls -l build/MidiSuite.ipa; xcrun vtool -show-build "$app/MidiSuite" || true
 else codesign -s - -f "$app"; echo "$app" > build/simulator.txt; fi

@@ -41,6 +41,11 @@ struct Settings {
     int vidW = 1920, vidH = 1080, vidFps = 60, vidRate = 30, vidSsaa = 0, arts = 1; bool vidHevc = false, vidStats = true, memClose = false;
     bool cpuDraw = false, vidCpu = false;       // (the processor draws the picture, and the videos' ones; for the synth: synth.gpu)      // (vidRate: megabits a second; vidSsaa 0: as on the screen)
     Settings();
+    /// What is done with the whole picture of the flat view: look, and for the neon Synthesia view its bloom.
+    LookSettings lit() const {
+        LookSettings g = look; const double by = view.syn.v[syn::N_BLOOM]; if (!view.falling || !view.neon || !view.syn.on(syn::N_FX) || by <= 0) return g;
+        g.bloomStrength = std::max(look.bloom ? look.bloomStrength : 0, by * 16); if (!look.bloom) { g.bloomSize = std::min(100.0, view.syn.v[syn::N_SPREAD] * 1.6); g.bloomFrom = 40; } g.bloom = true; return g;
+    }
     template <class F> void own(F f) {
         f("stats", stats); f("statCorner", statCorner); f("statPx", statPx); f("statBack", statBack); f("statShadow", statShadow); f("prerender", prerender); f("whole", whole); f("degrade", degrade); f("collapse", collapse); f("velFloor", velFloor); f("ahead", ahead); f("minVel", minVel); f("arts", arts);
         f("light", lightTheme); f("glass", glass); f("cpuDraw", cpuDraw); f("vidCpu", vidCpu); f("gpuSynth", synth.gpu); f("keepToolbar", keepToolbar); f("startPaused", startPaused); f("skipSecs", skipSecs); f("adapt", adapt); f("both", both); bool over = two == 2; f("over", over); if (over) two = 2; f("two", two); f("ssPfa", ssPfa); f("ssTrail", ssTrail); f("fpsMode", fpsMode); f("fpsLimit", fpsLimit); f("volume", volume); f("mute", mute);

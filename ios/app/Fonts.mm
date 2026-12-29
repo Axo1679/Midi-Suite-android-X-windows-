@@ -49,8 +49,9 @@ void Fonts::reload() {
     });
 }
 NSString *Fonts::import(NSURL *from, bool link) {
-    NSString *end = from.pathExtension.lowercaseString; if (![end isEqualToString:@"sf2"] && ![end isEqualToString:@"sf2v2"]) return @"Only .sf2 and .sf2v2 files can be added.";
-    NSString *stem = from.lastPathComponent.stringByDeletingPathExtension, *name = from.lastPathComponent; NSFileManager *m = NSFileManager.defaultManager; for (int i = 2; [m fileExistsAtPath:[folder() stringByAppendingPathComponent:name]]; i++) name = [NSString stringWithFormat:@"%@ %d.%@", stem, i, from.pathExtension];
+    NSString *end = from.pathExtension.lowercaseString; bool named = [end isEqualToString:@"sf2"] || [end isEqualToString:@"sf2v2"];
+    NSString *stem = from.lastPathComponent.stringByDeletingPathExtension, *name = from.lastPathComponent, *kind = from.pathExtension; if (!named) { const bool may = [from startAccessingSecurityScopedResource]; char b[12] = {}; if (FILE *f = fopen(from.fileSystemRepresentation, "rb")) { if (fread(b, 1, 12, f) < 12) b[0] = 0; fclose(f); } if (may) [from stopAccessingSecurityScopedResource]; if (memcmp(b, "RIFF", 4) || memcmp(b + 8, "sfbk", 4)) return @"This is not a SoundFont (.sf2 or .sf2v2)."; stem = name; kind = @"sf2"; name = [name stringByAppendingString:@".sf2"]; }        // (one whose name doesn't say so)
+    NSFileManager *m = NSFileManager.defaultManager; for (int i = 2; [m fileExistsAtPath:[folder() stringByAppendingPathComponent:name]]; i++) name = [NSString stringWithFormat:@"%@ %d.%@", stem, i, kind];
     const bool open = [from startAccessingSecurityScopedResource]; __block NSError *bad = nil; NSError *e = nil; NSURL *to = [NSURL fileURLWithPath:[folder() stringByAppendingPathComponent:name]];
     if (link) [m linkItemAtURL:from toURL:to error:&bad]; else [[[NSFileCoordinator alloc] initWithFilePresenter:nil] coordinateReadingItemAtURL:from options:NSFileCoordinatorReadingWithoutChanges error:&e byAccessor:^(NSURL *u) { [m copyItemAtURL:u toURL:to error:&bad]; }];
     if (open) [from stopAccessingSecurityScopedResource];

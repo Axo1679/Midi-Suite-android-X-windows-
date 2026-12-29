@@ -107,6 +107,27 @@ static void rquads(const RTo *t, const float *xy, const uint32_t *abgr, int n, i
         rblend(t, &v[0], &v[1], &v[2], how, 0, 0); rblend(t, &v[0], &v[2], &v[3], how, 0, 0);
     }
 }
+/// Upright shapes with pictures (Quads with a Skin; uv: 8 numbers a shape, sw x sh pixels). A colour's opacity says how it goes with the picture: 255 times it, 128 as light, 0 lighter and darker than it.
+static void rpictures(const RTo *t, const float *xy, const uint32_t *abgr, const float *uv, int n, const uint32_t *skin, int sw, int sh) {
+    for (int i = 0; i < n; i++, xy += 8, abgr += 4, uv += 8) {
+        const int A0 = (int)(abgr[0] >> 24), how = A0 > 159 ? 0 : A0 > 95 ? 2 : 1, even = uv[0] == uv[2] && uv[1] == uv[5], same = abgr[0] == abgr[1]; if (even && A0 == 255 && xy[1] == xy[3]) { rquads(t, xy, abgr, 1, R_SOLID); continue; }
+        const uint32_t solid = how == 0 ? (uint32_t)(A0 - 192 < 0 ? 0 : A0 - 192) : how == 1 ? (uint32_t)(A0 > 63 ? 0 : 63 - A0) : 63; if (!solid) continue;        // (of 63)
+        float lo = xy[1], hi = xy[1]; for (int k = 3; k < 8; k += 2) { if (xy[k] < lo) lo = xy[k]; if (xy[k] > hi) hi = xy[k]; } if (hi <= t->a || lo >= t->b) continue;
+        const float ax = xy[2] - xy[0], ay = xy[3] - xy[1], bx = xy[6] - xy[0], by = xy[7] - xy[1], det = ax * by - ay * bx; if (!(det > 1e-6f || det < -1e-6f)) continue;       // (across it and down it)
+        RV v[4]; for (int k = 0; k < 4; k++) { v[k].x = xy[k * 2]; v[k].y = xy[k * 2 + 1]; } int y, e, from = 0, to = 0; rrange(t, v, 4, &y, &e); const int upright = ay == 0 && bx == 0; if (y >= e || (upright && !rrow(v, 4, y + 0.5f, t->w, &from, &to))) continue;
+        const float px = by / det, py = -bx / det, qx = -ay / det, qy = ax / det, du = (uv[2] - uv[0]) * sw, dv = (uv[5] - uv[1]) * sh, u0 = uv[0] * sw - 0.5f, v0 = uv[1] * sh - 0.5f;
+        for (; y < e; y++) {
+            if (!upright && !rrow(v, 4, y + 0.5f, t->w, &from, &to)) continue; uint32_t *p = t->pix + (long)y * t->w; const float Y = y + 0.5f - xy[1];
+            for (int x = from; x < to; x++) {
+                const float X = x + 0.5f - xy[0], s = rclip(X * px + Y * py, 0, 1), d = rclip(X * qx + Y * qy, 0, 1), U = rclip(u0 + s * du, 0, (float)sw - 1.001f), V = rclip(v0 + d * dv, 0, (float)sh - 1.001f); const int m = (int)U, j = (int)V; const uint32_t fu = (uint32_t)((U - m) * 256), fv = (uint32_t)((V - j) * 256), *r = skin + (long)j * sw + m, *z = r + sw; uint32_t c[4];
+                for (int k = 0; k < 4; k++) { const int g = k * 8; const uint32_t A = (r[0] >> g & 255) * (256 - fu) + (r[1] >> g & 255) * fu, B = (z[0] >> g & 255) * (256 - fu) + (z[1] >> g & 255) * fu; c[k] = (A * (256 - fv) + B * fv + 32768) >> 16; }
+                const uint32_t a = solid == 63 ? c[3] : (c[3] * solid + 31) / 63; if (!a) continue; const uint32_t q = same ? abgr[0] : rmix(abgr[0], abgr[1], s); uint32_t o = 0;
+                for (int k = 0; k < 24; k += 8) { const uint32_t f = q >> k & 255, w = c[k >> 3]; uint32_t g = how != 1 ? (f * w + 127) / 255 : w < 128 ? (2 * f * w + 127) / 255 : 255 - (2 * (255 - f) * (255 - w) + 127) / 255; if (g > 255) g = 255; o |= (g * a + 127) / 255 << k; }
+                p[x] = rover(p[x], o, how == 2 ? 0 : a);
+            }
+        }
+    }
+}
 /// Shapes in space through the camera m (OpenGL's): xyz 12 numbers, abgr 4 a shape.
 static void rmesh(const RTo *t, const float *xyz, const uint32_t *abgr, int n, const float *m, int how, const uint8_t *glow, float strength) {
     static const float UV[8] = { 0, 0, 1, 0, 1, 1, 0, 1 }; const float hw = t->w * 0.5f, hh = t->h * 0.5f;

@@ -5,14 +5,14 @@
 #import "Screen.h"
 #import "Video.h"
 
-static NSString *const TABS[] = { @"Notes & keys", @"Statistics", @"Audio", @"Interface", @"Misc", @"3D view", @"Graphs", @"Lists editor", @"Settings", @"GPU / CPU", @"Graphics" };
-static const int PAGES[2][9] = { { 0, 1, 2, 3, 4, 5, 10, 6, 9 }, { 7, 8 } };      // (Preferences', OmniMIDI's)
+static NSString *const TABS[] = { @"Notes & keys", @"Statistics", @"Audio", @"Interface", @"Misc", @"3D view", @"Graphs", @"Lists editor", @"Settings", @"GPU / CPU", @"Graphics", @"Synthesia" };
+static const int PAGES[2][10] = { { 0, 11, 1, 2, 3, 4, 5, 10, 6, 9 }, { 7, 8 } };      // (Preferences', OmniMIDI's)
 static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", @"3x3 (9 samples)", @"4x4 (16 samples)" ]; }
 
-@implementation PrefsPage { __weak Screen *_on; UIScrollView *_scroll; Column *_page; Flow *_tabs; Row *_head; NSMutableArray<Btn *> *_btn; int _picked, _count; const int *_pages; NSString *_speeds; BOOL _testing; UIView *_cover; BOOL _omni; }
+@implementation PrefsPage { __weak Screen *_on; UIScrollView *_scroll; Column *_page; Flow *_tabs; Row *_head; NSMutableArray<Btn *> *_btn; int _picked, _count; const int *_pages; NSString *_speeds; BOOL _testing; UIView *_cover; BOOL _omni; int _synPage, _synSystem; }
 - (instancetype)initWith:(Screen *)s omni:(BOOL)omni {
     if ((self = [super initWithFrame:CGRectZero])) {
-        _on = s; _omni = omni; _picked = -1; _pages = PAGES[omni ? 1 : 0]; _count = omni ? 2 : 9;
+        _on = s; _omni = omni; _picked = -1; _pages = PAGES[omni ? 1 : 0]; _count = omni ? 2 : 10;
         _scroll = [UIScrollView new]; _scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive; _scroll.alwaysBounceVertical = YES; [self addSubview:_scroll];
         [self look]; NSNotificationCenter *n = NSNotificationCenter.defaultCenter; [n addObserver:self selector:@selector(fonts) name:@"fonts" object:nil]; [n addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
     }
@@ -30,13 +30,13 @@ static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", 
     [super layoutSubviews]; const CGFloat w = self.bounds.size.width, in = w - 20; _head.frame = CGRectMake(10, 6, in, [_head sizeThatFits:CGSizeMake(in, 100)].height); CGFloat y = CGRectGetMaxY(_head.frame) + 6; const CGFloat h = [_tabs sizeThatFits:CGSizeMake(in, 1000)].height; _tabs.frame = CGRectMake(10, y, in, h); y += h + 6;
     _scroll.frame = CGRectMake(0, y, w, MAX(0, self.bounds.size.height - y)); const CGFloat p = MIN(in, 1240), ph = [_page sizeThatFits:CGSizeMake(p, 1e6)].height; _page.frame = CGRectMake((w - p) / 2, 0, p, ph); _scroll.contentSize = CGSizeMake(w, ph + (_omni ? underBar() : 0)); _cover.frame = self.bounds;
 }
-- (BOOL)beside { return !_omni && (_now == 5 || _now == 6 || _now == 10 || _now <= 1); }
+- (BOOL)beside { return !_omni && (_now == 5 || _now == 6 || _now >= 10 || _now <= 1); }
 - (void)tab:(int)n {
     const CGPoint at = n == _now ? _scroll.contentOffset : CGPointZero; [self endEditing:YES]; _now = n; for (int j = 0; j < _count; j++) _btn[(NSUInteger)j].lit = _pages[j] == n;
     [_page removeFromSuperview]; _page = [Column new]; _page.pad = UIEdgeInsetsMake(6, 0, 20, 0); Columns *c = [Columns new];
-    switch (n) { case 0: [self keys:c]; break; case 1: [self stats:c]; break; case 2: [self audio:c]; break; case 3: [self face:c]; break; case 4: [self misc:c]; break; case 5: [self trail:c]; break; case 6: [self graphs:c]; break; case 7: [self list:c]; break; case 9: [self chips:c]; break; case 10: [self looks:c]; break; default: [self synth:c]; }
+    switch (n) { case 0: [self keys:c]; break; case 1: [self stats:c]; break; case 2: [self audio:c]; break; case 3: [self face:c]; break; case 4: [self misc:c]; break; case 5: [self trail:c]; break; case 6: [self graphs:c]; break; case 7: [self list:c]; break; case 9: [self chips:c]; break; case 10: [self looks:c]; break; case 11: [self falls:c]; break; default: [self synth:c]; }
     [_page add:c top:0]; __weak PrefsPage *me = self;
-    if (n != 7) [_page add:[[Btn alloc] initWith:@"Restore Defaults" act:^{ PrefsPage *p = me; if (!p) return; if (p->_now == 10) { S.look = LookSettings(); saveSettings(); [p->_on seen]; } else if (p->_now == 9) { S.cpuDraw = S.vidCpu = S.synth.gpu = false; saveSettings(); [p->_on heard:YES]; [p->_on seen]; } else if (p->_now == 8) { S.synthDefaults(); [p did:2]; } else { S.playerDefaults(); Song::paging = S.paging; p.theme = p.restart = YES; [p->_on seen]; } [p tab:p->_now]; }] top:14];
+    if (n != 7) [_page add:[[Btn alloc] initWith:@"Restore Defaults" act:^{ PrefsPage *p = me; if (!p) return; if (p->_now == 11) { S.view.syn.defaults([p synPage]); saveSettings(); [p->_on seen]; } else if (p->_now == 10) { S.look = LookSettings(); saveSettings(); [p->_on seen]; } else if (p->_now == 9) { S.cpuDraw = S.vidCpu = S.synth.gpu = false; saveSettings(); [p->_on heard:YES]; [p->_on seen]; } else if (p->_now == 8) { S.synthDefaults(); [p did:2]; } else { S.playerDefaults(); Song::paging = S.paging; p.theme = p.restart = YES; [p->_on seen]; } [p tab:p->_now]; }] top:14];
     [_scroll addSubview:_page]; [self setNeedsLayout]; [self layoutIfNeeded]; _scroll.contentOffset = CGPointMake(0, MAX(0, MIN(at.y, _scroll.contentSize.height - _scroll.bounds.size.height)));
 }
 
@@ -50,10 +50,12 @@ static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", 
 - (UIView *)num:(NSString *)a value:(double)v :(double)lo :(double)hi unit:(NSString *)b act:(ToNum)f { Row *r = [Row new]; [r add:text(a) width:b.length ? 0 : -1]; Num *n = [[Num alloc] initWith:v low:lo high:hi act:f]; n.accessibilityLabel = a; [r add:n width:76]; if (b.length) [r add:text(b) width:-1]; return r; }
 - (void)num:(Group *)g :(NSString *)a :(int *)v :(double)lo :(double)hi :(NSString *)b heard:(int)h { __weak PrefsPage *me = self; [g add:[self num:a value:*v :lo :hi unit:b act:^(double x) { *v = (int)x; [me did:h]; }] top:6]; }
 - (void)pick:(Group *)g :(NSString *)a :(NSArray<NSString *> *)items :(int)at act:(ToInt)f { Row *r = [Row new]; [r add:text(a) width:0]; [r add:[[Combo alloc] initWith:a items:items at:at act:f] width:-1]; [g add:r top:6]; }
-- (void)slide:(Group *)g :(NSString *)s :(double)lo :(double)hi :(double)v :(NSString *)unit act:(ToNum)f {
-    UILabel *t = text([ns(decimal(v, 2)) stringByAppendingString:unit]); t.textAlignment = NSTextAlignmentRight; const bool whole = unit.length == 0 && hi == Settings::FPS_MOST;
+- (void)slide:(Group *)g :(NSString *)s :(double)lo :(double)hi :(double)v :(NSString *)unit act:(ToNum)f { [self slide:g :s :lo :hi :v :unit whole:unit.length == 0 && hi == Settings::FPS_MOST wide:132 act:f]; }
+/// whole: only whole numbers; wide: the name's room.
+- (void)slide:(Group *)g :(NSString *)s :(double)lo :(double)hi :(double)v :(NSString *)unit whole:(bool)whole wide:(CGFloat)wide act:(ToNum)f {
+    UILabel *t = text([ns(decimal(v, 2)) stringByAppendingString:unit]); t.textAlignment = NSTextAlignmentRight;
     Bar *b = [[Bar alloc] initWith:1000 value:(int)lround((v - lo) / (hi - lo) * 1000) name:s changed:^(int x) { double d = lo + (hi - lo) * x / 1000; d = whole ? std::round(d) : std::round(d * 100) / 100; t.text = [ns(decimal(d, 2)) stringByAppendingString:unit]; f(d); }];
-    Row *r = [Row new]; [r add:text(s) width:132]; [r add:b width:-1]; [r add:t width:60]; [g add:r top:0];
+    Row *r = [Row new]; [r add:text(s) width:wide]; [r add:b width:-1]; [r add:t width:60]; [g add:r top:0];
 }
 - (void)slide:(Group *)g :(NSString *)s :(double)lo :(double)hi :(double *)v :(NSString *)unit { __weak PrefsPage *me = self; [self slide:g :s :lo :hi :*v :unit act:^(double x) { *v = x; [me did:0]; }]; }
 - (UIView *)swatch:(int)c name:(NSString *)name act:(ToInt)f { __block int now = c; __weak PrefsPage *me = self; __block __weak Btn *weak; Btn *b = [[Btn alloc] initWith:@"" act:^{ [me color:name from:now act:^(int x) { now = x; weak.layer.backgroundColor = rgb(x).CGColor; f(x); }]; }]; weak = b; b.accessibilityLabel = name; b.layer.backgroundColor = rgb(c).CGColor; return b; }
@@ -66,12 +68,31 @@ static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", 
 // ------------------------------------------------------------------ the pages
 
 - (void)smooth:(Group *)g deep:(BOOL)deep { int *v = deep ? &S.ssTrail : &S.ssPfa; __weak PrefsPage *me = self; [self pick:g :@"Anti-aliasing (SSAA):" :SSAA_() :*v - 1 act:^(int x) { *v = x + 1; [me did:0]; }]; [g add:note(@"Smooths edges and movement: the picture is drawn larger and averaged. While playing it is lowered by itself where the graphics can't keep up.") top:4]; }
+- (int)synPage { return _synPage ? _synPage - 1 : S.view.neon ? 2 : 0; }
+/// The Synthesia views' settings, from SynTable.
+- (void)falls:(UIView *)p {
+    __weak PrefsPage *me = self; Group *g = [self group:@"Synthesia view" in:p]; const int page = self.synPage;
+    [self pick:g :@"Shown now:" :@[ @"PFA", @"Synthesia, classic", @"Synthesia, neon" ] :S.view.falling ? S.view.neon ? 2 : 1 : 0 act:^(int x) { PrefsPage *y = me; if (!y) return; S.view.falling = x > 0; if (x > 0) { S.view.neon = x == 2; if (y->_synPage != 2) y->_synPage = 0; } [y did:0]; [y tab:11]; }];
+    [self pick:g :@"Settings of:" :@[ @"Classic", @"Classic: particle systems", @"Neon" ] :page act:^(int x) { PrefsPage *y = me; if (!y) return; y->_synPage = x + 1; [y tab:11]; }];
+    if (page != 1) _synSystem = 0; else { NSMutableArray<NSString *> *n = [NSMutableArray new]; for (int i = 0; i < syn::SYSTEMS; i++) [n addObject:[NSString stringWithFormat:@"Particle system %d", i + 1]]; [self pick:g :@"System:" :n :_synSystem act:^(int x) { PrefsPage *y = me; if (!y) return; y->_synSystem = x; [y tab:11]; }]; }
+    [g add:note(page == 1 ? @"To see particles, set Spawn location to anything but None." : @"Every setting that MidiX has for this look. Restore Defaults at the bottom sets this page back.") top:4];
+    std::string now; const int n = _synSystem;
+    for (const syn::Row &row : syn::ROWS) {
+        const syn::Row *const r = &row; if (r->page != page) continue; if (now != r->group) { now = r->group; g = [self group:@(r->group) in:p]; } if (r->at < 0) { [g add:note(@(r->label)) top:2]; continue; }
+        const double x = S.view.syn.v[(size_t)(r->at + n * syn::EACH)]; ToNum set = ^(double o) { S.view.syn.set(*r, n, o); [me did:0]; };
+        if (r->kind == syn::CHECK) [g add:[[Check alloc] initWith:@(r->label) on:x != 0 round:NO act:^(int o) { set(o ? 1 : 0); }] top:0];
+        else if (r->kind == syn::LIST) { const bool all = r->at == syn::N_QUALITY; [self pick:g :[@(r->label) stringByAppendingString:@":"] :[@(r->of) componentsSeparatedByString:@","] :(int)x act:^(int o) { set(o); if (all) [me tab:11]; }]; }
+        else if (r->kind == syn::COLOUR) { Row *l = [Row new]; [l add:text(@(r->label)) width:-1]; [l add:[self swatch:(int)x name:@(r->label) act:^(int o) { set(o); }] width:44]; [g add:l top:6]; }
+        else [self slide:g :@(r->label) :r->lo :r->hi :x :@"" whole:r->kind == syn::WHOLE wide:170 act:set];
+    }
+    g = [self group:@"Who made it" in:p]; [g add:note(@"Both looks are from MidiX, created by CTR495 (@ctr495 on Discord): https://getcmdx.dev/midix. The classic one is the Synthesia X pack, Release 2, for Zenith: code by Arduano, design and textures by MBMS. When you share a video of it, please credit Zenith and the Synthesia X pack in its description.") top:0];
+}
 - (void)keys:(UIView *)p {
     ViewSettings &v = S.view; Group *g = [self group:@"Keys" in:p]; __weak PrefsPage *me = self; NSArray<NSString *> *n = @[ @"Show all 128 keys", @"Show all 88 keys", @"Show the song's keys", @"Show keys:" ]; const int id[] = { ViewSettings::ALL128, ViewSettings::ALL88, ViewSettings::SONG, ViewSettings::CUSTOM };
     for (int i = 0; i < 4; i++) { const int k = id[i]; [g add:[[Check alloc] initWith:n[(NSUInteger)i] on:v.keys == k round:YES act:^(int x) { S.view.keys = k; [me did:0]; [me tab:0]; }] top:0]; }
     if (v.keys == ViewSettings::CUSTOM) { NSMutableArray *ks = [NSMutableArray new]; NSArray *l = @[ @"C", @"C#", @"D", @"D#", @"E", @"F", @"F#", @"G", @"G#", @"A", @"A#", @"B" ]; for (int i = 0; i < 128; i++) [ks addObject:[NSString stringWithFormat:@"%@%d", l[(NSUInteger)(i % 12)], i / 12 - 1]]; Row *r = [Row new]; [r add:[[Combo alloc] initWith:@"First key" items:ks at:v.firstKey act:^(int x) { S.view.firstKey = x; [me did:0]; }] width:90]; [r add:text(@"through") width:0]; [r add:[[Combo alloc] initWith:@"Last key" items:ks at:v.lastKey act:^(int x) { S.view.lastKey = x; [me did:0]; }] width:90]; [g add:r top:0]; }
-    g = [self group:@"Note drawing (PFA view)" in:p]; [self sw:g :@"Clean drawing: leaves out quirks of the original's note drawing" :&v.clean]; [self sw:g :@"Show the key dividers and measure lines" :&v.lines];
-    [self pick:g :@"Key and note look:" :@[ @"Normal", @"Flat" ] :v.flat act:^(int x) { S.view.flat = x == 1; [me did:0]; }]; [self smooth:g deep:NO];
+    g = [self group:@"Note drawing (PFA and Synthesia views)" in:p]; [self sw:g :@"Clean drawing: leaves out quirks of the original's note drawing" :&v.clean]; [self sw:g :@"Show the key dividers and measure lines" :&v.lines];
+    [self pick:g :@"Key and note look:" :@[ @"PFA", @"PFA, flat", @"Synthesia, classic", @"Synthesia, neon" ] :v.falling ? v.neon ? 3 : 2 : v.flat ? 1 : 0 act:^(int x) { S.view.falling = x > 1; if (x > 1) S.view.neon = x == 3; else S.view.flat = x == 1; [me did:0]; }]; [g add:note(@"The Synthesia looks take the PFA view's place everywhere: on the screen, beside or behind MIDITrail, and in videos. All their settings are on the Synthesia page.") top:2]; [self smooth:g deep:NO];
     g = [self group:@"Note timing (both views)" in:p]; NSArray<NSString *> *kinds = @[ @"Time based: notes always move at the same speed", @"Tick based: notes move with the song's beats, so they go faster where the tempo rises" ];
     for (int i = 0; i < 2; i++) [g add:[[Check alloc] initWith:kinds[(NSUInteger)i] on:v.ticks == (i == 1) round:YES act:^(int x) { S.view.ticks = i == 1; [me did:0]; [me tab:0]; }] top:0];
     [g add:note(@"Only the picture: the sound is the same. A song that never changes its tempo looks the same either way.") top:2];
@@ -151,11 +172,11 @@ static NSArray<NSString *> *SSAA_(void) { return @[ @"Off", @"2x2 (4 samples)", 
     const int64_t in = [_on paged]; [g add:note([@"The page file is storage used as extra memory, given back when the song is closed. A change counts from the next song opened." stringByAppendingString:in < 0 ? @"" : in > 0 ? ns(" The open song has " + sizeText(in) + " in it.") : @" The open song is in memory."]) top:2];
     g = [self group:@"Window" in:p]; [self sw:g :@"Keep the playback toolbar in full screen" :&S.keepToolbar]; g = [self group:@"Playback" in:p]; [g add:[self num:@"Skip buttons skip:" value:S.skipSecs :0.1 :600 unit:@"seconds" act:^(double x) { S.skipSecs = x; }] top:4]; [self sw:g :@"Start songs paused after loading" :&S.startPaused];
 }
-- (void)misc:(UIView *)p { __weak PrefsPage *me = self; Group *g = [self group:@"Colours (PFA view)" in:p]; Row *r = [Row new]; [r add:text(@"Background:") width:0]; [r add:[self swatch:S.view.background name:@"Background" act:^(int x) { S.view.background = x; [me did:0]; }] width:44]; [r add:text(@"Bar:") width:0]; [r add:[self swatch:S.view.bar name:@"Bar" act:^(int x) { S.view.bar = x; [me did:0]; }] width:44]; [g add:r top:4]; }
+- (void)misc:(UIView *)p { __weak PrefsPage *me = self; Group *g = [self group:@"Colours (PFA and Synthesia views)" in:p]; Row *r = [Row new]; [r add:text(@"Background:") width:0]; [r add:[self swatch:S.view.background name:@"Background" act:^(int x) { S.view.background = x; [me did:0]; }] width:44]; [r add:text(@"Bar:") width:0]; [r add:[self swatch:S.view.bar name:@"Bar" act:^(int x) { S.view.bar = x; [me did:0]; }] width:44]; [g add:r top:4]; }
 - (void)trail:(UIView *)p {
-    TrailSettings &t = S.trail; __weak PrefsPage *me = self; NSString *deg = @"\u00B0"; Group *g = [self group:@"Views" in:p]; NSArray<NSString *> *views = @[ @"PFA view", @"3D view (MIDITrail)", @"Both, side by side", @"Both, one above the other", @"Both, MIDITrail in front of PFA" ]; const int now = !t.on ? 0 : 1 + Both::way(S);
-    for (int i = 0; i < 5; i++) [g add:[[Check alloc] initWith:views[(NSUInteger)i] on:now == i round:YES act:^(int x) { S.trail.on = i > 0; S.both = i > 1; if (i > 1) S.two = i - 1; [me did:0]; [me tab:5]; }] top:0];
-    if (Both::way(S) == Both::FRONT) [self slide:g :@"PFA brightness" :5 :100 :&t.pfaLight :@"%"];
+    TrailSettings &t = S.trail; __weak PrefsPage *me = self; NSString *deg = @"\u00B0"; Group *g = [self group:@"Views" in:p]; NSString *flat = S.view.falling ? @"Synthesia" : @"PFA"; NSArray<NSString *> *views = @[ [flat stringByAppendingString:@" view alone"], @"MIDITrail (3D view) alone", @"PFA and MIDITrail, side by side", @"PFA and MIDITrail, one above the other", @"MIDITrail in front of PFA", @"Synthesia and MIDITrail, side by side", @"Synthesia and MIDITrail, one above the other", @"MIDITrail in front of Synthesia" ]; const int now = !t.on ? 0 : Both::way(S) == Both::OFF ? 1 : 1 + Both::way(S) + (S.view.falling ? 3 : 0);
+    for (int i = 0; i < 8; i++) [g add:[[Check alloc] initWith:views[(NSUInteger)i] on:now == i round:YES act:^(int x) { S.trail.on = i > 0; S.both = i > 1; if (i > 1) { S.view.falling = i > 4; S.two = i > 4 ? i - 4 : i - 1; } [me did:0]; [me tab:5]; }] top:0];
+    if (Both::way(S) == Both::FRONT) [self slide:g :[flat stringByAppendingString:@" brightness"] :5 :100 :&t.pfaLight :@"%"];
     [g add:note(@"Videos show what is chosen here too. Two views at once are more work to draw than one.") top:2]; [self smooth:g deep:YES]; [g add:note(@"The keys shown, the track colours and the note speed are the same settings for both views.") top:4];
     g = [self group:@"Camera" in:p]; Flow *f = [Flow new]; f.gap = 6; for (int i = 0; i < 6; i++) [f add:[[Btn alloc] initWith:@(TrailSettings::PRESETS[i]) act:^{ S.trail.preset(i); [me did:0]; [me tab:5]; }] width:0]; [g add:f top:4]; [self sw:g :@"Vertical Notes" :&t.vertical];
     [self slide:g :@"FOV" :20 :150 :&t.fov :deg]; [self slide:g :@"Camera Tilt" :0 :90 :&t.angle :deg]; [self slide:g :@"Camera Turn" :-180 :180 :&t.turn :deg]; [self slide:g :@"Camera Spin" :-180 :180 :&t.spin :deg]; [self slide:g :@"Camera X" :-20 :15 :&t.offsetX :@""]; [self slide:g :@"Camera Y" :0 :10 :&t.offsetY :@""]; [self slide:g :@"Camera Z" :-20 :20 :&t.offsetZ :@""]; [self slide:g :@"Notes shown ahead" :0 :20 :&t.distance :@""]; [self slide:g :@"Notes shown behind" :0 :20 :&t.back :@""];
