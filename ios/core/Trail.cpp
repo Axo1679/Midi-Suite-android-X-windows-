@@ -46,7 +46,7 @@ void Trail::build(const TrailSettings &s, const ViewSettings &v, int w, int h, i
     m = mul(m, Mat{ { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 } }); m = mul(m, turned(2, s.spin)); m = mul(m, turned(1, s.turn)); m = mul(m, turned(0, s.angle));
     m = mul(m, Mat{ { 1 / (aspect * tan), 0, 0, 0, 0, 1 / tan, 0, 0, 0, 0, -(fr + nr) / (fr - nr), -1, 0, 0, -2 * fr * nr / (fr - nr), 0 } }); for (int i = 0; i < 16; i++) camera[i] = (float)m.m[i];
     // --- rows of the picture along the notes' plane, for leaving out hidden notes: the angle the camera sees them at
-    rowH = std::max(0.05, std::fabs(vertical ? s.offsetX : s.offsetY)); rowS = vertical ? -s.offsetY : s.offsetX; rowK = std::min(h / tan * 0.67, 24000 / M_PI);       // (one to a pixel at the edges of the picture, where they cover the least)
+    rowH = std::max(0.05, std::fabs(vertical ? s.offsetX : s.offsetY)); rowS = vertical ? -s.offsetY : s.offsetX; rowK = std::min(h / tan * 0.67, 24000 / M_PI); most = pixel(0) * std::max(3.0, h * 0.003);       // (one to a pixel at the edges of the picture, where they cover the least)
     const double zBack = s.clip ? 0 : -s.back, zFar = std::max(0.1, s.distance); row0 = row(zBack); rows = row(zFar) - row0 + 1; if ((int)rowAt.size() < rows + 2) rowAt.resize(rows + 2);
     far_ = -1; zEdge = zFar;
     for (int i = 0; i <= rows; i++) {
@@ -166,15 +166,16 @@ static uint32_t faint(uint32_t c, float a) { return (uint32_t)clampTo(a * 255) <
 /// How bright a gap is between notes that all but touch: a black line as thin as a pixel would come and go, or be as wide as one that is much wider.
 static const float SEAM = 0.88f;
 bool Trail::full(uint32_t c, int i) const { return faint_[(size_t)i] > 0 && (int)(c >> 24) >= 255 * SEAM * faint_[(size_t)i] - 1; }
-/// The same for the far bins: one or two that are darker, between as many full ones on either side.
+/// The same for the far bins: a few that are darker, between as many full ones on either side.
 void Trail::close(uint32_t *B, int n, int k, int64_t now) {
     int run = 0, end = INT_MIN; for (int j = kept[k] - 1; j >= 0; j--) end = std::max(end, (int)keep[k][(size_t)j].end);        // (what lies before the first bin: how many bins the single notes end before it)
     const double bin = std::max(1e-9, (mid[0] - zEdge) * 2), lead = end == INT_MIN ? 9 : std::max(0.0, (zEdge - pos(end, now)) / bin); if (lead == 0) run = 9;
     for (int i = 0; i < n; ) {
         if (full(B[i], i)) { run++; i++; continue; }
-        const int a = i; while (i < n && i < a + 3 && !full(B[i], i)) i++;
-        const int many = i - a; const bool open = a == 0;
-        if (many > 2 || (open ? many + lead > 2 : run < many && run < a)) { while (i < n && !full(B[i], i)) i++; run = 0; continue; }
+        const int a = i; while (i < n && !full(B[i], i)) i++;
+        if (i == n) return;
+        const int many = i - a; const bool open = a == 0; const double gap = mid[(size_t)i] - mid[(size_t)a] + (open ? lead * bin : 0);
+        if ((gap >= most && many + (open ? lead : 0) > 2) || (!open && run < many && run < a)) { run = 0; continue; }
         int after = 0; while (after < many && i + after < n && full(B[i + after], i + after)) after++;
         if (after == many) { const uint32_t c = open ? B[i] : B[a - 1], d = B[i]; for (int j = a; j < i; j++) { uint32_t v = 0; for (int h = 0; h < 32; h += 8) v |= (uint32_t)(int)(((c >> h & 255) + (d >> h & 255)) * 0.5f * SEAM) << h; B[j] = v; } }
         run = 0;
@@ -219,14 +220,18 @@ void Trail::distance(int k, Lane &l, Mesh &m, int64_t now, double unit, double z
 /// the colour on top times how much of the row's time is notes.
 void Trail::between(int k, Lane &l, Mesh &m, int64_t now, int n, const TrailSettings &s, const std::vector<Tint> &tints, float camX, bool sides, float xa, float xb) {
     if (n < 1) return;
-    const auto &found = keep[k]; const float add = sides ? sideOf(s) : 0, side = (xa + xb) / 2 < camX ? xb : xa, high = xb - xa; int reach = found[n - 1].end, under = n - 1; double zr = pos(reach, now); bool tiny = zr - pos(found[n - 1].start, now) < pixel(zr);
+    const auto &found = keep[k]; const float add = sides ? sideOf(s) : 0, side = (xa + xb) / 2 < camX ? xb : xa, high = xb - xa; int reach = found[n - 1].end, under = n - 1; double zr = pos(reach, now); bool tiny = false;
     const auto seam = [&](float z0, float z1, uint32_t c = 0) {
         const float top[] = { xb, 0, z0, xb, 0, z1, xa, 0, z1, xa, 0, z0 }, wall[] = { side, 0, z0, side, 0, z1, side, -high, z1, side, -high, z0 };
         face(m, sides ? wall : top, c ? c : faint(col(tints[found[(size_t)under].color].primary, add / 255), SEAM)); if (gloss > 0) round(&m.abgr[(size_t)m.n * 4 - 4], sides);
     };
-    const double wide = pixel(far_ >= 0 ? zEdge : 0) * 3;       // (what is closed at the keys stays closed on its way past them)
+    int first = found[n - 1].start;       // (where what sounds without a gap began)
     for (int j = n - 2; j >= 0; j--) {        // (the row of the latest one, before the far rows, may be longer than others)
-        const int b = found[j].start, e = found[j].end; const double zb = pos(b, now), px = pixel(zb); const bool beside = ((int64_t)b - reach) * 9 / 5 <= std::min((int64_t)e - b, (int64_t)reach - found[(size_t)under].start), small = (e == reach ? zr : pos(e, now)) - zb < px;
+        const int b = found[j].start, e = found[j].end; const double zb = pos(b, now), px = pixel(zb); bool beside = false, small = false;
+        if (b > reach && zb - zr < std::max(most, px * 4)) {        // (as long as what is on either side: all that touches, not one note)
+            const int64_t need = ((int64_t)b - reach) * 9 / 5; int r = e; for (int q = j - 1; q >= 0 && found[(size_t)q].start <= r && ((int64_t)r - b < need || pos(r, now) - zb < px); q--) r = std::max(r, (int)found[(size_t)q].end);
+            beside = need <= std::min((int64_t)r - b, (int64_t)reach - first); small = pos(r, now) - zb < px; tiny = zr - pos(first, now) < px;
+        }
         if (b > reach && ((small || tiny) && zb - zr < px * (j == 0 ? 4 : 2) || zb - zr < px && !beside)) {
             const double units = beat ? (when(zb + px, now) - when(zb, now)) / song->unit : px * each / song->unit; int level = 0; while (level < 38 && (double)(1LL << level) < units) level++; if (beside) level = std::min(38, level + 2);
             const int64_t q = ((int64_t)reach + b) >> (1 + level), tile = q >> 5; auto &x = close_[k][level]; if (!x) { x.reset(new Close); x->tag.assign(32, INT64_MIN); x->row.resize(32 * 32); }
@@ -237,15 +242,15 @@ void Trail::between(int k, Lane &l, Mesh &m, int64_t now, int n, const TrailSett
                 face(m, sides ? wall : top, faint(col(tints[(size_t)r.color].primary, add / 255), std::min(1.f, r.cover))); if (gloss > 0) round(&m.abgr[(size_t)m.n * 4 - 4], sides);
             }
         }
-        else if (b > reach && zb - zr < wide && beside) {
+        else if (b > reach && zb - zr < most && beside) {
             float z0 = (float)zr, z1 = (float)zb; if (s.clip) { z0 = std::max(0.f, z0); z1 = std::max(0.f, z1); }
             if (z1 > z0) seam(z0, z1);
         }
+        if (b > reach) first = b;
         if (e >= reach) { reach = e; zr = pos(e, now); under = j; }
-        tiny = small;
     }
     // (and from the last one to the far rows)
-    if (far_ >= 0 && zr < zEdge && full(l.bins[0], 0) && zEdge - zr < pixel(zEdge) * 2 && (zEdge - zr) * 1.8 <= zr - pos(found[(size_t)under].start, now)) seam((float)zr, (float)zEdge);
+    if (far_ >= 0 && zr < zEdge && full(l.bins[0], 0) && zEdge - zr < most && (zEdge - zr) * 1.8 <= zr - pos(first, now)) seam((float)zr, (float)zEdge);
     else if (far_ >= 0 && zr < zEdge && l.bins[0] >> 24 && zEdge - zr < pixel(zEdge) * 1.5) seam((float)zr, (float)zEdge, l.bins[0]);
 }
 /// Key k's notes that can be seen; sides: the boxes' sides and near ends, else their tops.

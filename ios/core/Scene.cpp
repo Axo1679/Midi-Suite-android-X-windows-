@@ -53,13 +53,14 @@ void Scene::build(Quads &q, const ViewSettings &v, int width, int height, int un
     if (bkgFor != v.background) { bkgFor = v.background; bkg = Tint(v.background, 0.7f, 1.3f); }
     if (redFor != v.bar) { redFor = v.bar; red = Tint(v.bar, 0.5, 0.2); }
     std::shared_lock<std::shared_mutex> look(song->looking); by = beat(v); globals(v, by ? by->at(timeUs) : timeUs); { const int64_t shown = now; now = timeUs; until = by ? std::max(now, by->back((double)(shown + span))) : now + span; }
-    if (by) { const int n = (int)std::max(1.f, ncy); rowAt.resize((size_t)n + 2); rowAt[0] = INT64_MIN; for (int i = 1; i <= n; i++) rowAt[(size_t)i] = (int64_t)std::ceil(by->back(rnd + (double)span * i / ncy) / (double)song->unit); rowAt[(size_t)n + 1] = INT64_MAX; }
     song->seen(timeUs, until - now);
     if (falling) {
         if (!fall) fall.reset(new Falling(song)); fall->begin(v.syn, neon, skin, tint, timeUs, std::max<int64_t>(0, song->passed(until) - song->passed(now)), song->maxNps(song->totalUs) * ((double)span / 1e6), u, (float)w, (float)h, nx, ncx, wcx, ny + ncy, v.keyboard, gloss); fall->keys(startNote, endNote, *this); fall->motes.clear(); seen = v.syn.byNotes() && !neon;
         behind = fall->back(v.background == ViewSettings().background ? -1 : v.background); q.rect(nx, ny, ncx, (float)h, behind); if (lines) { fall->lines(q, behind); measures(q); }
     } else { background(q); if (lines) measures(q); }
     q.plain = q.n;
+    under = falling && clean && fall->shortens() ? (int)ncy / 2 : 0;
+    if (by) { const int n = (int)std::max(1.f, ncy), most = n + under; rowAt.resize((size_t)most + 2); rowAt[0] = INT64_MIN; for (int i = 1; i <= most; i++) rowAt[(size_t)i] = (int64_t)std::ceil(by->back(rnd + (double)span * (i - under) / n) / (double)song->unit); rowAt[(size_t)most + 1] = INT64_MAX; }
     for (auto &l : lit) l = nullptr;
     int order[130], all = 0; for (int layer = 0; layer < 2; layer++) for (int k = std::max(0, startNote - 1); k <= std::min(127, endNote + 1); k++) if (K.black[k] == (layer == 1)) order[all++] = k;
     drawers().run(PARTS, [&](int p) { Share &x = shares[p]; x.q.clear(skin); x.seen = 0; for (int i = all * p / PARTS, z = all * (p + 1) / PARTS; i < z; i++) notes(x, order[i]); });
@@ -111,28 +112,34 @@ void Scene::measures(Quads &q) {
 /// Key k's notes, oldest first, only those owning a row of the picture; and what lights the key.
 float Scene::wide(int k) const { return K.black[k] ? wcx * slim : wcx; }
 void Scene::notes(Share &x, int k) {
-    const size_t rows = (size_t)std::max(1.f, ncy) + 2; if (x.found.size() < rows) { x.found.resize(rows); x.gap.resize(rows * 2); }
-    int on = -1, n; if (!by) n = notes::flat(x.see, { now, rnd, span, ny, ncy, u, clean }, k, x.found.data(), x.gap.data(), on);
+    const size_t rows = (size_t)std::max(1.f, ncy) + (size_t)under + 2; if (x.found.size() < rows) { x.found.resize(rows); x.gap.resize(rows * 2); }
+    int on = -1, n; if (!by) n = notes::flat(x.see, { now, rnd - span / (int64_t)std::max(1.f, ncy) * under, span + span / (int64_t)std::max(1.f, ncy) * under, ny, ncy + under, u, clean }, k, x.found.data(), x.gap.data(), on);
     else {
         const int t = (int)(now >= 0 ? now / song->unit : -((-now + song->unit - 1) / song->unit)); notes::Seen o[16]; int hard[16]; if (t >= 0 && notes::sounding(x.see, k, t, o, hard) > 0) on = o[0].color;
-        n = notes::along(x.see, k, t, (int)std::min<int64_t>(INT_MAX - 1, until / song->unit), rowAt.data(), (int)std::max(1.f, ncy), x.found.data(), x.gap.data());
+        n = notes::along(x.see, k, t, (int)std::min<int64_t>(INT_MAX - 1, until / song->unit), rowAt.data(), (int)std::max(1.f, ncy) + under, x.found.data(), x.gap.data());
     }
     if (on >= 0) lit[k] = &tint[(size_t)on]; if (n == 0 || (falling && !fall->shows() && !seen)) return;
     const int64_t U = song->unit; const auto &found = x.found;
-    const float px = noteX(k), cx = K.black[k] ? wcx * slim : wcx, in = std::max(std::min(std::floor(wcx * 0.15f / 2 + 0.5f), 3 * u), u), lo = ny - (falling ? 2 * cx + 5 : 5), hi = ny + ncy + (falling ? 2 * cx + 5 : 5); Quads &q = x.q; const int all = n; const bool shorten = falling && fall->shortens() && n > 1; const float least = falling ? fall->least() : 0;
+    const float px = noteX(k), cx = K.black[k] ? wcx * slim : wcx, in = std::max(std::min(std::floor(wcx * 0.15f / 2 + 0.5f), 3 * u), u), lo = ny - (falling ? 2 * cx + 5 : 5), hi = ny + ncy + (falling ? 2 * cx + 5 : 5); Quads &q = x.q; const bool shorten = falling && fall->shortens(); const float least = falling ? fall->least() : 0;
     // (as if it were round: a shine along it, left of its middle)
     const auto glossy = [&](float a, float b, float w, float h, const Tint &c) { const int s = (int)(shade(0xFF000000u | (uint32_t)c.primary, (int)(150 * gloss)) & 0xFFFFFF); const float m = w * 0.35f; q.rect(a, b, m, h, c.primary, s, s, c.primary); q.rect(a + m, b, w - m, h, s, c.dark, c.dark, s); };
+    const auto row = [&](int t) { return std::floor(ny + ncy * (1 - (float)(at(t) - rnd) / span) + 0.5f); };
+    // (the Synthesia view: how a note looks goes by how far off the next one is in the song, above the picture as well. By how many are in the picture, notes would become thin, and thick again, whenever a full part comes in at the top)
+    const int next = falling ? notes::after(x.see, k, found[0].start) : 0; const float above = next == INT_MAX ? -1e9f : falling ? row(next) : 0;
     while (n > 0) {
-        const notes::Seen &o = found[(size_t)--n]; const int e = o.end, b = o.start; float y = std::floor(ny + ncy * (1 - (float)(at(b) - rnd) / span) + 0.5f), cy;
+        const notes::Seen &o = found[(size_t)--n]; const int e = o.end, b = o.start; float y = row(b), cy; int crowd = 0;
         if (clean) cy = std::max(u, y - near(ny + ncy * (1 - (float)(at(e) - rnd) / span))); else cy = near(ncy * (by ? (float)(at(e) - at(b)) / span : (float)((int64_t)(e - b) * U) / span));
         if (falling) {
-            if (shorten && n > 0) cy = fall->shorter(cy, y - std::floor(ny + ncy * (1 - (float)(at(found[(size_t)n - 1].start) - rnd) / span) + 0.5f));
-            if (cy < least) cy = least;
+            // (to: where the next one begins that begins in a row above. Of those past the keys not all are in found: these are asked for)
+            float to = above; if (y > ny + ncy + under) { int t = b; for (int i = 0; i < 8; i++) { t = notes::after(x.see, k, t); to = t == INT_MAX ? -1e9f : row(t); if (to < y) break; } }
+            else for (int m = n - 1; m >= 0; m--) { const float r = row(found[(size_t)m].start); if (r < y) { to = r; break; } }
+            to = std::min(to, y - 1); if (shorten) cy = fall->shorter(cy, y - to); crowd = (int)std::min(9999.f, ncy / (y - to));
+            if (cy < least) cy = least; if (under > 0 && y - cy >= ny + ncy) continue;       // (all that is left of it is below the keys)
             if (seen) { x.keys.resize((size_t)x.seen + 1); x.hues.resize((size_t)x.seen + 1); x.ends.resize((size_t)x.seen * 2 + 2); x.keys[(size_t)x.seen] = k; x.hues[(size_t)x.seen] = tint[o.color].primary & 0xFFFFFF; x.ends[(size_t)x.seen * 2] = (ny + ncy - std::min(y, ny + ncy)) / wcx; x.ends[(size_t)x.seen++ * 2 + 1] = (ny + ncy - std::max(y - cy, ny - 0.2f * ncy)) / wcx; }
         }
         if (y > hi) { cy -= y - hi; y = hi; }
         if (y - cy < lo) { cy -= lo - (y - cy); y = lo + cy; }
-        const Tint &c = tint[o.color]; if (falling) { if (cy > 0 && fall->shows()) fall->note(q, k, px, y - cy, cx, cy, &c, all); continue; }
+        const Tint &c = tint[o.color]; if (falling) { if (cy > 0 && fall->shows()) fall->note(q, k, px, y - cy, cx, cy, &c, crowd); continue; }
         if (flat) { if (gloss > 0 && cx >= 6 * u) glossy(px, y - cy, cx, cy, c); else q.rect(px, y - cy, cx, cy, c.primary); continue; }
         q.rect(px, y - cy, cx, cy, c.veryDark);
         if (cy > in * 2 && cx > in * 2) { if (gloss > 0 && cx - in * 2 >= 6 * u) glossy(px + in, y - cy + in, cx - in * 2, cy - in * 2, c); else q.rect(px + in, y - cy + in, cx - in * 2, cy - in * 2, c.primary, c.dark, c.dark, c.primary); }

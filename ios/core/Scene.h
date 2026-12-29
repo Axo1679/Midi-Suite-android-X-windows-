@@ -86,6 +86,7 @@ public:
     // (for Sparks, as they were in the last picture)
     int firstKey() const { return startNote; } int lastKey() const { return endNote; } float whiteWidth() const { return wcx; } float keyLine() const { return ny + ncy; } float above() const { return ncy; } float left(int k) const { return noteX(k); } float wide(int k) const; const Tint *sounding(int k) const { return lit[k]; }
 private:
+    int under = 0;      // (how many rows below the keys notes are looked for as well: those that are drawn shorter let others be seen that begin there)
     std::shared_ptr<const Beat> beats; bool asked = false; const Beat *by = nullptr; std::vector<int64_t> rowAt; int64_t until = 0;      // (by: with tick based timing. rowAt: when each row of the picture begins then; until: when the picture's upper end is)
     int64_t at(int t) const { const int64_t us = t * (int64_t)song->unit; return by ? by->at(us) : us; }        // (where a note's start or end lies, in microseconds of time or of beats)
     struct Share { Quads q; int seen = 0; std::vector<float> ends; std::vector<int> keys, hues; std::vector<int> gap; std::vector<notes::Seen> found; notes::Sight see; };

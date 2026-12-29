@@ -852,6 +852,12 @@ static inline int sounding(Sight &g, int key, i32 t, Seen *out, int *vel, int ma
     int n = 0, j = g.before(key, t - 1); for (i64 b = g.block; b >= a && n < many && !g.past(b, t + 1); b--, j = EACH) { if (s.last[b] <= t) continue; if (!g.open(b)) break; for (j = least(j, g.n - 1); j >= 0 && n < many; j--) { i32 x, e; g.one_(j, x, e); if (e <= t || e < x) continue; vel[n] = g.velocity(j); out[n++] = { x, e, g.color(j) }; } }
     return n;
 }
+/// When the first of a key's notes begins that begins after t; INT32_MAX: there is none.
+static inline i32 after(Sight &g, int key, i32 t) {
+    const Score &s = *g.s; const i64 a = s.keyAt[key], z = s.keyAt[key + 1]; if (a == z) return INT32_MAX; int j = g.before(key, t) + 1; i64 b = g.block; if (b < 0) { if (s.first[a] <= t) return INT32_MAX; b = a; j = 0; }
+    for (; b < z; b++, j = 0) { if (!g.open(b)) break; for (; j < g.n; j++) { i32 x, e; g.one_(j, x, e); if (x > t && e >= x) return x; } }
+    return INT32_MAX;
+}
 /// A key's notes that own one of the rows (row r: from at[r] on, up to at[rows]), the latest first; of those that begin by to and last until from. gap: room for two numbers a row.
 static inline int along(Sight &g, int key, i32 from, i32 to, const i64 *at, int rows, Seen *out, int *gap) {
     const Score &s = *g.s; const i64 a = s.keyAt[key], z = s.keyAt[key + 1]; if (a == z || rows < 1) return 0;

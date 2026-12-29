@@ -191,19 +191,19 @@ public:
         return more(more(less(H, least()), rows * 0.4f), (float) std::floor((double)H * (1 - by)));
     }
     float least() { return neon ? 0 : s->f(syn::MIN_H) * u; }
-    /// 1 up to a notes on a key, 0 from b on.
+    /// 1 up to a notes, 0 from b on.
     static float few(int many, int a, int b) { return in((b - many) / (float) (b - a), 0, 1); }
-    /// A note on key k, W wide. many: how many there are on this key; so many that round ones would only cost time are drawn simply.
+    /// A note on key k, W wide. many: how many there would be on this key, were they all as far apart as this one and the next (and that is so all the way down: nothing may change while it falls); so many that round ones would only cost time are drawn simply.
     void note(Quads &q, int k, float X, float Y, float W, float H, const Tint *t, int many) {
         const bool dark = black[k]; int l = left(k, t), r = right(k, t); const bool plain = many > 320;
         if (neon) { const float in = less(0.7f * more(0.5f, h / 900), W * 0.07f); X += in; W -= in * 2; } else if (dark) { l = mix(l, 0, 77); r = mix(r, 0, 77); }
         if (fx) { glass(q, X, Y, W, H, l, r, many); return; }
-        const int o = notes + (dark && kind == 0 ? 3 : 0), how = neon || kind == 1 ? 0 : Skin::HARD; const float a = W * skin->tall(o), b = W * skin->tall(o + 2); float e = a, f = b;
+        const int o = notes + (dark && kind == 0 ? 3 : 0), how = neon || kind == 1 ? 0 : Skin::HARD; const float a = W * skin->tall(o), b = W * skin->tall(o + 2); float e = near(a), f = near(b);        // (whole pixels, all that a note is made of: where two parts meet in the middle of a pixel, rounding decides from one picture to the next whether either has it, and short notes would come and go)
         if (H <= 2 * u && (plain || neon) || W < 3 * u) { q.rect(X, Y, W, H, l, r, r, l); return; }
-        if (neon) { const float g = less(1, H / more(a + b, 0.001f)); e = a * g; f = b * g; }
+        if (neon) { if (H < e + f) { e = near(a * H / more(a + b, 0.001f)); f = H - e; } }
         else {
-            const float least = 2 * (dark && kind == 1 ? a * unit / W : a), grow = few(many, 240, 320); if (H < least && grow > 0) { const float to = H + (least - H) * grow; Y += (H - to) / 2; H = to; }
-            if (H < a + b) { if (plain || H <= 5 * u) { q.cut(o + 1, X, Y, W, H, l | how, r | how, W, false, 0, 0, 1, 1); return; } const float g = H / more(a + b, 0.001f); e = a * g; f = b * g; }
+            const float least = 2 * (dark && kind == 1 ? a * unit / W : a), grow = few(many, 240, 320); if (H < least && grow > 0) { const float to = near(H + (least - H) * grow); Y -= near((to - H) / 2); H = to; }
+            if (H < e + f) { if (plain || H <= 5 * u) { q.cut(o + 1, X, Y, W, H, l | how, r | how, W, false, 0, 0, 1, 1); return; } e = near(a * H / more(a + b, 0.001f)); f = H - e; }
         }
         q.cut(o + 1, X, Y + e, W, H - e - f, l | how, r | how, W, false, 0, 0, 1, 1); q.cut(o, X, Y, W, e, l | how, r | how, W, false, 0, 0, 1, 1); q.cut(o + 2, X, Y + H - f, W, f, l | how, r | how, W, false, 0, 0, 1, 1);
         if (neon && s->on(syn::N_OUTLINE) && many < 160 && H > 5 * u && W > 5 * u) frame(q, X, Y, W, H, u, clear(0.65f * few(many, 80, 160)) | 0x1F1F1F);
@@ -213,25 +213,25 @@ public:
     /// The neon effects' note: glass with a bright line in it, and light around it.
     void glass(Quads &q, float X, float Y, float W, float H, int l, int r, int many) {
         const bool plain = many > 320 || H <= 5 * u; if (H <= 2 * u || W < 3 * u) { q.rect(X, Y, W, H, l, r, r, l); return; }
-        const float close = few(many, 24, 64), near = few(many, 60, 140); if (close > 0 && s->on(syn::N_HALO) && s->v[syn::N_HALO_BY] > 0 && H > 2 * u) {
-            const float g = s->f(syn::N_SPREAD) * h / 1440 * (0.25f + 0.75f * calm); const int o = clear(in(0.24f + 0.6f * s->f(syn::N_HALO_BY) * 0.5f, 0, 1) * close), a = dim(l, 0.85f) | o, b = dim(r, 0.85f) | o; const float z = 0.5f / 32;
+        const float close = few(many, 24, 64), inner = few(many, 60, 140); if (close > 0 && s->on(syn::N_HALO) && s->v[syn::N_HALO_BY] > 0 && H > 2 * u) {
+            const float g = s->f(syn::N_SPREAD) * h / 1440 * (0.25f + 0.75f * close); const int o = clear(in(0.24f + 0.6f * s->f(syn::N_HALO_BY) * 0.5f, 0, 1) * close), a = dim(l, 0.85f) | o, b = dim(r, 0.85f) | o; const float z = 0.5f / 32;
             if (g >= 2 * u) {
                 q.cut(Skin::EDGE, X - g, Y, g, H, a, a, g, false, 1, 0, z, 1); q.cut(Skin::EDGE, X + W, Y, g, H, b, b, g, false, z, 0, 1, 1); q.turned(Skin::EDGE, X + W / 2, Y - g / 2, 0, -g / 2, W / 2, 0, a, g); q.turned(Skin::EDGE, X + W / 2, Y + H + g / 2, 0, g / 2, W / 2, 0, b, g);
                 q.cut(Skin::CORNER, X - g, Y - g, g, g, a, a, g, false, 1, 1, z, z); q.cut(Skin::CORNER, X + W, Y - g, g, g, b, b, g, false, z, 1, 1, z); q.cut(Skin::CORNER, X - g, Y + H, g, g, a, a, g, false, 1, z, z, 1); q.cut(Skin::CORNER, X + W, Y + H, g, g, b, b, g, false, z, z, 1, 1);
             }
         }
         // (the picture of the chosen style shines through a little, as on glass)
-        const float e = less(less(5 * u, W * 0.23f), H * 0.23f); const bool soft = s->on(syn::N_SOFT); const int body = kind == 0 && W < unit * 0.9f ? Skin::NOTE9 + 3 : notes;
+        const float e = near(less(less(5 * u, W * 0.23f), H * 0.23f)); const bool soft = s->on(syn::N_SOFT); const int body = kind == 0 && W < unit * 0.9f ? Skin::NOTE9 + 3 : notes;
         if (plain || e < u) q.cut(Skin::GLASS, X, Y, W, H, l, r, W, false, 0, 0, 1, 1);
         else {
-            q.cut(Skin::GLASS, X, Y + e, W, H - 2 * e, l, r, W, false, 0, 0, 1, 1); const float a = e * 0.4f, i = e * 0.5f, j = e * 0.12f;
+            q.cut(Skin::GLASS, X, Y + e, W, H - 2 * e, l, r, W, false, 0, 0, 1, 1); const float a = near(e * 0.4f), i = e * 0.5f, j = e * 0.12f;
             q.cut(Skin::GLASS, X + j, Y + a, W - 2 * j, e - a, l, r, W, false, 0, 0, 1, 1); q.cut(Skin::GLASS, X + j, Y + H - e, W - 2 * j, e - a, l, r, W, false, 0, 0, 1, 1); q.cut(Skin::GLASS, X + i, Y, W - 2 * i, a, l, r, W, false, 0, 0, 1, 1); q.cut(Skin::GLASS, X + i, Y + H - a, W - 2 * i, a, l, r, W, false, 0, 0, 1, 1);
             if (soft && close > 0) { const int c = clear(0.45f * close), v = l | c, z = r | c; q.rect(X, Y + a, j, e - a, v); q.rect(X + W - j, Y + a, j, e - a, z); q.rect(X, Y + H - e, j, e - a, v); q.rect(X + W - j, Y + H - e, j, e - a, z); q.rect(X + j, Y, i - j, a, v); q.rect(X + W - i, Y, i - j, a, z); q.rect(X + j, Y + H - a, i - j, a, v); q.rect(X + W - i, Y + H - a, i - j, a, z); q.rect(X - 0.5f * u, Y + e, u, H - 2 * e, v); q.rect(X + W - 0.5f * u, Y + e, u, H - 2 * e, z); }
-            if (near > 0) q.cut(body + 1, X + j, Y + e, W - 2 * j, H - 2 * e, 0xFFFFFF | clear(0.12f * near), 0xFFFFFF | clear(0.12f * near), W, false, 0, 0, 1, 1);
+            if (inner > 0) q.cut(body + 1, X + j, Y + e, W - 2 * j, H - 2 * e, 0xFFFFFF | clear(0.12f * inner), 0xFFFFFF | clear(0.12f * inner), W, false, 0, 0, 1, 1);
         }
-        if (W >= 4 * u && H >= 3 * u) { const float by = s->f(syn::N_CORE) * 0.43f; const int c = dim(whiter(mix(l, r, 128), 0.78f), less(1, by)) | Skin::LIGHT; q.cut(Skin::CORE, X + W * 0.12f, Y + less(e * 0.4f, H / 4), W * 0.76f, H - 2 * less(e * 0.4f, H / 4), c, c, W, false, 0, 0, 1, 1); }
+        if (W >= 4 * u && H >= 3 * u) { const float by = s->f(syn::N_CORE) * 0.43f; const int c = dim(whiter(mix(l, r, 128), 0.78f), less(1, by)) | Skin::LIGHT; const float d = near(less(e * 0.4f, H / 4)); q.cut(Skin::CORE, X + W * 0.12f, Y + d, W * 0.76f, H - 2 * d, c, c, W, false, 0, 0, 1, 1); }
         if (!plain && H >= 6 * u) { const float g = 2 * u; const int a = dim(l, 0.25f) | Skin::LIGHT, b = dim(r, 0.25f) | Skin::LIGHT; q.rect(X + e * 0.5f, Y, W - e, g, a, b, b, a); q.rect(X + e * 0.5f, Y + H - g, W - e, g, a, b, b, a); }
-        if (near > 0 && s->on(syn::N_OUTLINE) && H > 6 * u && W > 6 * u) frame(q, X, Y, W, H, u, clear(0.3f * near));
+        if (inner > 0 && s->on(syn::N_OUTLINE) && H > 6 * u && W > 6 * u) frame(q, X, Y, W, H, u, clear(0.3f * inner));
         if (gloss > 0 && H > 8 * u && W > 8 * u) { const int g = (int) (90 * gloss) * 0x010101 | Skin::LIGHT, z = Skin::LIGHT; q.rect(X + W * 0.16f, Y + e, W * 0.12f, H - 2 * e, z, g, g, z); }
     }
 

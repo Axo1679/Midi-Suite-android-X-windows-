@@ -41,6 +41,7 @@ private:
     void shown(const ViewSettings &v); int steps(int64_t now);
     /// With tick based timing the song's beats, or null; and where this frame is in them. pos: how far away a time of the song is, in keyboards' widths; when: what is so far away.
     const Beat *beat = nullptr; double vis = 0, each = 1; double pos(int64_t t, int64_t now) const { return beat ? (beat->at(t * song->unit) - vis) / each : (t * (double)song->unit - now) / each; } double when(double z, int64_t now) const { return beat ? (double)beat->back(vis + z * each) : now + z * each; }
+    double most = 0;       // (how long a gap between notes that all but touch may be to be closed: a part of the picture's height, or a finer screen would show more black lines)
     double pixel(double z) const { const double a = (z + rowS) / rowH; return rowH * (1 + a * a) / rowK; }
     void places(bool same); int row(double z) const { return (int)std::floor(rowK * std::atan((z + rowS) / rowH)); }
     void playing(int k, int64_t now, int steps, const TrailSettings &s, const std::vector<Tint> &t); void cull(Lane &l, int k, int from, int to, const TrailSettings &s, const std::vector<Tint> &t); void glows(const TrailSettings &s); void keyboard(const TrailSettings &s);
