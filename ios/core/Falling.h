@@ -146,15 +146,15 @@ public:
     int seen(int slot, int k) { return look[slot][k]; }
 
     // ---- one frame
-    const Syn *s = nullptr; bool neon, fx, played; int kind, notes, board, ground; const Skin *skin = nullptr; const std::vector<Tint> *tints = nullptr; int64_t now, crowd; float u, w, h, nx, wide, unit, line, room, K, gloss, scale;       // (K: the keyboard's height; unit: a white key's width; line: where the keys begin)
+    const Syn *s = nullptr; bool neon, fx, played; int kind, notes, board, ground; const Skin *skin = nullptr; const std::vector<Tint> *tints = nullptr; int64_t now; float calm; float u, w, h, nx, wide, unit, line, room, K, gloss, scale;       // (K: the keyboard's height; unit: a white key's width; line: where the keys begin)
     int first, last; float x[128] = {}, cx[128] = {}; bool black[128] = {}; bool cut; float cutBy;
     int lit[128] = {}; float level[128] = {};
     Motes motes;
-    /// crowd: how many notes begin in the picture; keyboard: it is shown.
-    void begin(const Syn &syn, bool isNeon, const Skin *pictures, const std::vector<Tint> &colours, int64_t us, int64_t many, float unitPx, float W, float H, float left, float width, float white, float keyLine, bool keyboard, float shine) {
-        s = &syn; neon = isNeon; skin = pictures; tints = &colours; now = us; crowd = many; u = unitPx; w = W; h = H; nx = left; wide = width; unit = white; line = keyLine; room = h - line; played = keyboard; K = keyboard ? room : 0; gloss = shine; board = file(syn, neon);
+    /// many: how many notes begin in the picture; most: in the song's fullest one; keyboard: it is shown. What depends on how full it is changes with it little by little, or not at all: a jump would show.
+    void begin(const Syn &syn, bool isNeon, const Skin *pictures, const std::vector<Tint> &colours, int64_t us, int64_t many, double most, float unitPx, float W, float H, float left, float width, float white, float keyLine, bool keyboard, float shine) {
+        s = &syn; neon = isNeon; skin = pictures; tints = &colours; now = us; calm = 1 - ease(2048, 8192, many); u = unitPx; w = W; h = H; nx = left; wide = width; unit = white; line = keyLine; room = h - line; played = keyboard; K = keyboard ? room : 0; gloss = shine; board = file(syn, neon);
         kind = neon ? s->i(syn::N_NOTES) : s->i(syn::STYLE) == 0 ? 1 : s->i(syn::STYLE) == 2 ? 2 : 0; notes = kind == 1 ? Skin::NOTE10 : kind == 2 ? Skin::NOTEGLOW : Skin::NOTE9; fx = neon && s->on(syn::N_FX); scale = more(0.25f, h / 1440);
-        const int m = s->i(syn::LEN); const double full = crowd / 4096.0 * (m == 2 ? 2.5 : 1.25); cut = !neon && m > 0 && full > s->v[syn::DENS]; cutBy = s->f(syn::LEN_BY);
+        const int m = s->i(syn::LEN); const double full = most / 4096 * (m == 2 ? 2.5 : 1.25); cut = !neon && m > 0 && full > s->v[syn::DENS]; cutBy = s->f(syn::LEN_BY);
     }
     template <class S> void keys(int a, int z, const S &o) { first = a; last = z; for (int k = 0; k < 128; k++) { black[k] = falling::black(k); if (k >= a && k <= z) { x[k] = o.left(k); cx[k] = o.wide(k); } } }
     /// The colours of a note at its left and right.
@@ -185,31 +185,36 @@ public:
     bool shows() { return neon || s->on(syn::LAY_NOTES); }
     /// Notes are to be shorter where they lie on top of each other: by the classic look's length mode.
     bool shortens() { return cut; }
-    /// How much shorter one is that lies on so many others, in a lane that is covered so many times.
-    float shorter(int over, float covered) {
-        const float d = s->f(syn::DENS); const float by = in(more(over / more(1, d * 8), covered / more(1, d * 2)), 0, 1) * cutBy; return s->i(syn::LEN) == 2 ? less(1, by * 1.5f) : by;
+    /// How int64_t a note is still drawn that would be H high, when the next one on its key begins rows after it: only by what the song has there, so that it stays the same all the way down.
+    float shorter(float H, float rows) {
+        if (rows <= 0 || H <= rows) return H; float by = in((H / rows - 1) / more(1, s->f(syn::DENS) * 8), 0, 1) * cutBy; if (s->i(syn::LEN) == 2) by = less(1, by * 1.5f);
+        return more(more(less(H, least()), rows * 0.4f), (float) std::floor((double)H * (1 - by)));
     }
     float least() { return neon ? 0 : s->f(syn::MIN_H) * u; }
+    /// 1 up to a notes on a key, 0 from b on.
+    static float few(int many, int a, int b) { return in((b - many) / (float) (b - a), 0, 1); }
     /// A note on key k, W wide. many: how many there are on this key; so many that round ones would only cost time are drawn simply.
     void note(Quads &q, int k, float X, float Y, float W, float H, const Tint *t, int many) {
-        const bool dark = black[k]; int l = left(k, t), r = right(k, t); const bool plain = many > 160;
+        const bool dark = black[k]; int l = left(k, t), r = right(k, t); const bool plain = many > 320;
         if (neon) { const float in = less(0.7f * more(0.5f, h / 900), W * 0.07f); X += in; W -= in * 2; } else if (dark) { l = mix(l, 0, 77); r = mix(r, 0, 77); }
         if (fx) { glass(q, X, Y, W, H, l, r, many); return; }
         const int o = notes + (dark && kind == 0 ? 3 : 0), how = neon || kind == 1 ? 0 : Skin::HARD; const float a = W * skin->tall(o), b = W * skin->tall(o + 2); float e = a, f = b;
         if (H <= 2 * u && (plain || neon) || W < 3 * u) { q.rect(X, Y, W, H, l, r, r, l); return; }
         if (neon) { const float g = less(1, H / more(a + b, 0.001f)); e = a * g; f = b * g; }
-        else if (plain) { if (H < a + b) { q.cut(o + 1, X, Y, W, H, l | how, r | how, W, false, 0, 0, 1, 1); return; } }
-        else { const float least = 2 * (dark && kind == 1 ? a * unit / W : a); if (H < least) { Y += (H - least) / 2; H = least; } }
+        else {
+            const float least = 2 * (dark && kind == 1 ? a * unit / W : a), grow = few(many, 240, 320); if (H < least && grow > 0) { const float to = H + (least - H) * grow; Y += (H - to) / 2; H = to; }
+            if (H < a + b) { if (plain || H <= 5 * u) { q.cut(o + 1, X, Y, W, H, l | how, r | how, W, false, 0, 0, 1, 1); return; } const float g = H / more(a + b, 0.001f); e = a * g; f = b * g; }
+        }
         q.cut(o + 1, X, Y + e, W, H - e - f, l | how, r | how, W, false, 0, 0, 1, 1); q.cut(o, X, Y, W, e, l | how, r | how, W, false, 0, 0, 1, 1); q.cut(o + 2, X, Y + H - f, W, f, l | how, r | how, W, false, 0, 0, 1, 1);
-        if (neon && s->on(syn::N_OUTLINE) && !plain && H > 5 * u && W > 5 * u) frame(q, X, Y, W, H, u, clear(0.65f) | 0x1F1F1F);
+        if (neon && s->on(syn::N_OUTLINE) && many < 160 && H > 5 * u && W > 5 * u) frame(q, X, Y, W, H, u, clear(0.65f * few(many, 80, 160)) | 0x1F1F1F);
         if (gloss > 0 && H - e - f > u && W > 8 * u) { const int g = (int) (130 * gloss) * 0x010101 | Skin::LIGHT, z = Skin::LIGHT; q.rect(X + W * 0.22f, Y + e, W * 0.1f, H - e - f, z, g, g, z); q.rect(X + W * 0.32f, Y + e, W * 0.1f, H - e - f, g, z, z, g); }
     }
     static void frame(Quads &q, float X, float Y, float W, float H, float a, int c) { q.rect(X, Y, W, a, c); q.rect(X, Y + H - a, W, a, c); q.rect(X, Y + a, a, H - 2 * a, c); q.rect(X + W - a, Y + a, a, H - 2 * a, c); }
     /// The neon effects' note: glass with a bright line in it, and light around it.
     void glass(Quads &q, float X, float Y, float W, float H, int l, int r, int many) {
-        const bool plain = many > 160; if (plain && H <= 2 * u || W < 3 * u) { q.rect(X, Y, W, H, l, r, r, l); return; }
-        if (many <= 40 && s->on(syn::N_HALO) && s->v[syn::N_HALO_BY] > 0 && H > 2 * u) {
-            const float g = s->f(syn::N_SPREAD) * h / 1440 * (crowd > 4096 ? 0.25f : 1); const int o = clear(in(0.24f + 0.6f * s->f(syn::N_HALO_BY) * 0.5f, 0, 1)), a = dim(l, 0.85f) | o, b = dim(r, 0.85f) | o; const float z = 0.5f / 32;
+        const bool plain = many > 320 || H <= 5 * u; if (H <= 2 * u || W < 3 * u) { q.rect(X, Y, W, H, l, r, r, l); return; }
+        const float close = few(many, 24, 64), near = few(many, 60, 140); if (close > 0 && s->on(syn::N_HALO) && s->v[syn::N_HALO_BY] > 0 && H > 2 * u) {
+            const float g = s->f(syn::N_SPREAD) * h / 1440 * (0.25f + 0.75f * calm); const int o = clear(in(0.24f + 0.6f * s->f(syn::N_HALO_BY) * 0.5f, 0, 1) * close), a = dim(l, 0.85f) | o, b = dim(r, 0.85f) | o; const float z = 0.5f / 32;
             if (g >= 2 * u) {
                 q.cut(Skin::EDGE, X - g, Y, g, H, a, a, g, false, 1, 0, z, 1); q.cut(Skin::EDGE, X + W, Y, g, H, b, b, g, false, z, 0, 1, 1); q.turned(Skin::EDGE, X + W / 2, Y - g / 2, 0, -g / 2, W / 2, 0, a, g); q.turned(Skin::EDGE, X + W / 2, Y + H + g / 2, 0, g / 2, W / 2, 0, b, g);
                 q.cut(Skin::CORNER, X - g, Y - g, g, g, a, a, g, false, 1, 1, z, z); q.cut(Skin::CORNER, X + W, Y - g, g, g, b, b, g, false, z, 1, 1, z); q.cut(Skin::CORNER, X - g, Y + H, g, g, a, a, g, false, 1, z, z, 1); q.cut(Skin::CORNER, X + W, Y + H, g, g, b, b, g, false, z, z, 1, 1);
@@ -221,12 +226,12 @@ public:
         else {
             q.cut(Skin::GLASS, X, Y + e, W, H - 2 * e, l, r, W, false, 0, 0, 1, 1); const float a = e * 0.4f, i = e * 0.5f, j = e * 0.12f;
             q.cut(Skin::GLASS, X + j, Y + a, W - 2 * j, e - a, l, r, W, false, 0, 0, 1, 1); q.cut(Skin::GLASS, X + j, Y + H - e, W - 2 * j, e - a, l, r, W, false, 0, 0, 1, 1); q.cut(Skin::GLASS, X + i, Y, W - 2 * i, a, l, r, W, false, 0, 0, 1, 1); q.cut(Skin::GLASS, X + i, Y + H - a, W - 2 * i, a, l, r, W, false, 0, 0, 1, 1);
-            if (soft && many <= 40) { const int c = clear(0.45f), v = l | c, z = r | c; q.rect(X, Y + a, j, e - a, v); q.rect(X + W - j, Y + a, j, e - a, z); q.rect(X, Y + H - e, j, e - a, v); q.rect(X + W - j, Y + H - e, j, e - a, z); q.rect(X + j, Y, i - j, a, v); q.rect(X + W - i, Y, i - j, a, z); q.rect(X + j, Y + H - a, i - j, a, v); q.rect(X + W - i, Y + H - a, i - j, a, z); q.rect(X - 0.5f * u, Y + e, u, H - 2 * e, v); q.rect(X + W - 0.5f * u, Y + e, u, H - 2 * e, z); }
-            if (many <= 80) q.cut(body + 1, X + j, Y + e, W - 2 * j, H - 2 * e, 0xFFFFFF | clear(0.12f), 0xFFFFFF | clear(0.12f), W, false, 0, 0, 1, 1);
+            if (soft && close > 0) { const int c = clear(0.45f * close), v = l | c, z = r | c; q.rect(X, Y + a, j, e - a, v); q.rect(X + W - j, Y + a, j, e - a, z); q.rect(X, Y + H - e, j, e - a, v); q.rect(X + W - j, Y + H - e, j, e - a, z); q.rect(X + j, Y, i - j, a, v); q.rect(X + W - i, Y, i - j, a, z); q.rect(X + j, Y + H - a, i - j, a, v); q.rect(X + W - i, Y + H - a, i - j, a, z); q.rect(X - 0.5f * u, Y + e, u, H - 2 * e, v); q.rect(X + W - 0.5f * u, Y + e, u, H - 2 * e, z); }
+            if (near > 0) q.cut(body + 1, X + j, Y + e, W - 2 * j, H - 2 * e, 0xFFFFFF | clear(0.12f * near), 0xFFFFFF | clear(0.12f * near), W, false, 0, 0, 1, 1);
         }
         if (W >= 4 * u && H >= 3 * u) { const float by = s->f(syn::N_CORE) * 0.43f; const int c = dim(whiter(mix(l, r, 128), 0.78f), less(1, by)) | Skin::LIGHT; q.cut(Skin::CORE, X + W * 0.12f, Y + less(e * 0.4f, H / 4), W * 0.76f, H - 2 * less(e * 0.4f, H / 4), c, c, W, false, 0, 0, 1, 1); }
         if (!plain && H >= 6 * u) { const float g = 2 * u; const int a = dim(l, 0.25f) | Skin::LIGHT, b = dim(r, 0.25f) | Skin::LIGHT; q.rect(X + e * 0.5f, Y, W - e, g, a, b, b, a); q.rect(X + e * 0.5f, Y + H - g, W - e, g, a, b, b, a); }
-        if (many <= 80 && s->on(syn::N_OUTLINE) && H > 6 * u && W > 6 * u) frame(q, X, Y, W, H, u, clear(0.3f));
+        if (near > 0 && s->on(syn::N_OUTLINE) && H > 6 * u && W > 6 * u) frame(q, X, Y, W, H, u, clear(0.3f * near));
         if (gloss > 0 && H > 8 * u && W > 8 * u) { const int g = (int) (90 * gloss) * 0x010101 | Skin::LIGHT, z = Skin::LIGHT; q.rect(X + W * 0.16f, Y + e, W * 0.12f, H - 2 * e, z, g, g, z); }
     }
 
@@ -370,7 +375,7 @@ public:
             if (s->on(syn::N_RINGS)) { const float p = in(age / end, 0, 1), A = 1 - exp(-rise * (1 - p) * (1 - p) * s->f(syn::N_RING_BY) * I), R = (7 + 48 * p) * scale / 0.86f; if (A > 0.004f) half(q, Skin::RING, X, line, R * 1.22f, R * 0.48f, dim(c, A), below); }
             if (s->on(syn::N_RAYS)) { const float A = 1 - exp(-pulse * s->f(syn::N_RAY_BY) * 1.1f * I), R = 80 * scale; if (A > 0.004f) half(q, Skin::RAYS, X, line, R, R, dim(c, A), below); }
         }
-        if (!s->on(syn::N_PARTS) || !s->on(syn::N_BOLTS)) return; float want = s->f(syn::N_COUNT); if (Q == 1) want = less(want, 8); else if (Q == 2) want = less(want, 12); if (s->on(syn::N_ADAPTIVE) && crowd > 4096) want *= 0.35f; const int each2 = (int) less(near(want), BOLTS / n);
+        if (!s->on(syn::N_PARTS) || !s->on(syn::N_BOLTS)) return; float want = s->f(syn::N_COUNT); if (Q == 1) want = less(want, 8); else if (Q == 2) want = less(want, 12); if (s->on(syn::N_ADAPTIVE)) want *= 0.35f + 0.65f * calm; const int each2 = (int) less(near(want), BOLTS / n);
         for (int i = 0; i < n; i++) if (hitAge[i] < last) {
             const int k = hitKey[i]; const Tint *t = of(hitLook[i]); const int l = left(k, t), r = right(k, t); const float age = hitAge[i], life = age / last, fade = (1 - life) * (1 - life) * ease(0, 0.008f, age), damp = exp(-2.8f * age), way = (1 - damp) / 2.8f, X = x[k] + cx[k] / 2;
             for (int j = 0; j < each2; j++) {

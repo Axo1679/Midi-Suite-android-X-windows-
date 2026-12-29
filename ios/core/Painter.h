@@ -13,6 +13,8 @@ public:
     /// One frame into the frame buffer target. Without a song: black. density: pixels to a point.
     void frame(unsigned target, int w, int h, Scene *s, Trail *t, const Song *song, int64_t time, float density, const Settings &set, int ssaa, Early::Shot *early = nullptr);        // (early: what the processor has to do for this picture, done already)
     /// What was used for the last frame: less than asked for where the graphics chip can't.
+    /// What a picture for the anti-aliasing may take at most, in bytes.
+    int64_t band = 128LL << 20;
     int used = 1, flatUsed = 1;      // (flatUsed: in the flat view)
     /// Where both views are shown, each has the anti-aliasing that it is set to, up to what is asked for; else both have that.
     bool own = true;
@@ -43,9 +45,9 @@ private:
     struct Shine; std::shared_ptr<Shine> shine; void rays(Trail &t, const Settings &set, int w, int h); void blend(unsigned texture); void after(unsigned target, unsigned texture, int x, int y, int w, int h, const LookSettings &s);
     Soft hand; unsigned shown = 0, showProg = 0;
     unsigned photo = 0, photoProg = 0, free_ = 0; std::vector<u8> row; int photoW = 0, photoH = 0; void behind(int w, int h, float light); void through(unsigned texture, float light); void sheet(unsigned p, unsigned texture, float x, float y0, float y1);
-    struct Buf { int w = 0, h = 0; unsigned id = 0, texture = 0, depth = 0; bool make(int w, int h, bool deep = true); void free(); } spare, under, low, bigs[2], plains[2];      // (of each view; plain: the picture before what is done with the whole of it)
+    struct Buf { int w = 0, h = 0; bool deep = false; unsigned id = 0, texture = 0, depth = 0; bool make(int w, int h, bool deep = true); void free(); } spare, under, low, bigs[2], plains[2];      // (of each view; plain: the picture before what is done with the whole of it)
     bool skin(const Skin &s); unsigned skinProg = 0, skinTexture = 0; const Skin *skinOf = nullptr;      // (the Synthesia view's pictures)
-    void quads(int w, int h, const Quads &q); void quads(int w, int h, const Quads &q, int from, int end, bool pictures); void plots(int w, int h); void view(int me, unsigned target, int X, int Y, int w, int h, bool space, bool part, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, Early::Shot *early); void mean(int n, const Buf &big); void shrink(double f, const Buf &big); int room = 0; void trail(Trail &t, const Settings &set); void glow(Trail &t, float strength); void mesh(const Mesh &m, const float *camera, float strength, float fade = 0);
+    void quads(int w, int h, const Quads &q); void quads(int w, int h, const Quads &q, int from, int end, bool pictures); void plots(int w, int h); void view(int me, unsigned target, int X, int Y, int w, int h, bool space, bool part, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, Early::Shot *early); void mean(int n, const Buf &big); void shrink(double f, const Buf &big); int room = 0, away = 0; void trail(Trail &t, const Settings &set); void glow(Trail &t, float strength); void mesh(const Mesh &m, const float *camera, float strength, float fade = 0);
     unsigned program(const char *vertex, const char *fragment); std::vector<unsigned> programs;
     Quads q; std::vector<float> xy; std::vector<uint32_t> col; std::vector<uint16_t> idx; std::vector<float> uv; int limW = 0, limH = 0, lim = 0; unsigned prog, boxes[MOST + 1] = {}, solid, lit, ring;
 };

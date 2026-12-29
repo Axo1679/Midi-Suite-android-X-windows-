@@ -56,42 +56,60 @@ void Painter::frame(unsigned target, int w, int h, Scene *s, Trail *t, const Son
         glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); sheet(showProg, shown, 1, 1, -1); return;
     }
     const int way = song && s && t ? Both::way(set) : +Both::OFF; used = 1; began = 0;
+    if (!t || set.trail.on || early) away = 0; else if (++away == 600) t->less();       // (not shown for a while: what it had ready for its next picture is given back)
     if (way != Both::FRONT) under.free();
     if (way == Both::OFF) { bigs[1].free(); plains[1].free(); view(0, target, 0, 0, w, h, song && set.trail.on && t, false, s, t, song, time, set, ssaa, early); }
     else {
         const Both b(way, w, h); unsigned on = target;
         if (way == Both::FRONT) {     // (the flat view goes into a picture of its own, which the 3D one has behind it)
-            if (under.w != w || under.h != h) { under.free(); under.make(w, h); }
+            if (under.w != w || under.h != h) { under.free(); under.make(w, h, false); }
             if (under.id) { on = under.id; glBindFramebuffer(GL_FRAMEBUFFER, on); glViewport(0, 0, w, h); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }
         }
         glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
         view(1, on, b.flatX, h - b.flatY - b.h, b.w, b.h, false, true, s, t, song, time, set, own ? Both::samples(set, false, ssaa) : ssaa, early); view(0, target, b.deepX, h - b.deepY - b.h, b.w, b.h, true, true, s, t, song, time, set, own ? Both::samples(set, true, ssaa) : ssaa, early);
     }
-    if (song && set.graphs.on) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h); Stats::graphs(graphs, set, *song, time, w, h, density); plots(w, h); }
+    glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(0, 0, w, h);       // (what comes over it goes by the whole picture)
+    if (song && set.graphs.on) { Stats::graphs(graphs, set, *song, time, w, h, density); plots(w, h); }
 }
 /// One of the two views, w x h pixels of target from X, Y on (from its lower left corner). me: which buffers it has; part: target is black already, and holds the other view too.
 void Painter::view(int me, unsigned target, int X, int Y, int w, int h, bool space, bool part, Scene *s, Trail *t, const Song *song, int64_t time, const Settings &set, int ssaa, Early::Shot *early) {
     const LookSettings look = song && !space && lean >= 0 ? set.lit() : set.look; Buf &big = bigs[me], &plain = plains[me]; const unsigned end = target; int x0 = X, y0 = Y; bool more = song && look.after() && (space || Both::way(set) != Both::FRONT || look.bloom != set.look.bloom);        // (what is done with the whole picture is done once)
-    if (more) { if (plain.w != w || plain.h != h) { plain.free(); more = plain.make(w, h); } if (more) { target = plain.id; x0 = y0 = 0; } } else plain.free();
-    int n = 1, W = w, H = h;
+    int n = 1, W = w, H = h, bands = 1, tall = h;
     if (song) for (n = std::max(1, std::min(+MOST, ssaa)); n > 1; n--) {
         if (w == limW && h == limH && n > lim) continue;
         if (!room) { GLint a = 0, b = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &a); glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &b); room = std::max(64, std::min(a, b)); }
         const int top = most ? std::min(room, most) : room; const double f = std::min((double)n, std::min((double)top / w, (double)top / h)); if (f < 1.2) { n = 1; break; }     // (as much finer as there is room for)
-        W = (int)(w * f); H = (int)(h * f); if (big.w != W || big.h != H) { big.free(); big.make(W, H); }
+        W = (int)(w * f); H = (int)(h * f);
+        // (a large one takes hundreds of megabytes: then it is made in bands, one after another in the same room)
+        const bool even = W == w * n && H == h * n; bands = even ? (int)std::min<int64_t>(8, std::max<int64_t>(1, ((int64_t)W * H * (space ? 8 : 4) + band - 1) / band)) : 1; tall = (h + bands - 1) / bands; const int T = bands > 1 ? tall * n : H;
+        if (big.w != W || big.h != T || big.deep != space) { big.free(); big.make(W, T, space); }
         if (big.id) break;
         limW = w; limH = h; lim = n - 1;        // (for this size, more than lim does not work)
     }
-    if (n == 1) { big.free(); W = w; H = h; }
+    if (n == 1) { big.free(); W = w; H = h; bands = 1; tall = h; }
+    if (more) { const bool deep = space && n == 1; if (plain.w != w || plain.h != h || plain.deep != deep) { plain.free(); more = plain.make(w, h, deep); } if (more) { target = plain.id; x0 = y0 = 0; } } else plain.free();
     if (!part || !began) began = seconds(); if (n >= used) { used = n; finer = (double)W / w; } if (!space) flatUsed = n; Early::Shot *e = early && early->is(w, h, n, time, space) ? early : nullptr;
     if (space) { t->gloss = set.look.shine(); if (!e) t->build(set.trail, set.view, w, h, time); if (!part) began = seconds(); if (set.look.rays) rays(*t, set, w, h); }      // (what is too small to be seen is left out by the size it is shown at)
-    glBindFramebuffer(GL_FRAMEBUFFER, n > 1 ? big.id : target); if (n > 1) x0 = y0 = 0;
-    glViewport(x0, y0, W, H); if (!part || n > 1 || more) { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }       // (else it is black already, and the other view may be beside it)
+    Sparks *f = nullptr; const float m[] = { 2.f / (w * n), 0, 0, 0, 0, -2.f / (h * n), 0, 0, 0, 0, 1, 0, -1, 1, 0, 1 };
     if (song) {
-        if (space) { behind(w, h, (float)(part && under.id ? set.trail.pfaLight : set.trail.picLight) / 100); if (set.look.rays && shine) blend(0); trail(*t, set); if (set.look.sparks) { Sparks &f = e ? e->sparks : sparks(0, t->from()); if (!e) f.deep(*t, s->tints(set.view), set.look, time); dots(f.dots, t->camera); } }
-        else if (s) { s->gloss = set.look.shine(); if (!e) s->build(q, set.view, w * n, h * n, n, time); if (!part) began = seconds(); quads(w * n, h * n, e ? e->q : q); if (set.look.sparks || set.look.keys) { Sparks &f = e ? e->flat : sparks(1, s->from()); if (!e) f.flat(*s, set.view, set.look, time); const float m[] = { 2.f / (w * n), 0, 0, 0, 0, -2.f / (h * n), 0, 0, 0, 0, 1, 0, -1, 1, 0, 1 }; dots(f.dots, m); } }
+        if (space) { if (set.look.sparks) { f = e ? &e->sparks : &sparks(0, t->from()); if (!e) f->deep(*t, s->tints(set.view), set.look, time); } }
+        else if (s) {
+            s->gloss = set.look.shine(); if (!e) s->build(q, set.view, w * n, h * n, n, time); if (!part) began = seconds(); if (set.look.sparks || set.look.keys) { f = e ? &e->flat : &sparks(1, s->from()); if (!e) f->flat(*s, set.view, set.look, time); }
+            if (!set.view.falling && skinTexture) { glDeleteTextures(1, &skinTexture); skinTexture = 0; skinOf = nullptr; }
+        }
     }
-    if (n > 1) { glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(more ? 0 : X, more ? 0 : Y, w, h); if (W == w * n && H == h * n) mean(n, big); else shrink((double)W / w, big); }
+    for (int k = 0; k < bands; k++) {
+        const int from = std::min(k * tall, h - tall);       // (the last one begins a little earlier where they don't fit)
+        glBindFramebuffer(GL_FRAMEBUFFER, n > 1 ? big.id : target); glViewport(n > 1 ? 0 : x0, n > 1 ? -from * n : y0, W, H); if (!part || n > 1 || more) { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }       // (else it is black already, and the other view may be beside it)
+        if (song) {
+            if (space) { behind(w, h, (float)(part && under.id ? set.trail.pfaLight : set.trail.picLight) / 100); if (set.look.rays && shine) blend(0); trail(*t, set); if (f) dots(f->dots, t->camera); }
+            else if (s) { quads(w * n, h * n, e ? e->q : q); if (f) dots(f->dots, m); }
+        }
+        if (n > 1) {
+            const int toX = more ? 0 : X, toY = more ? 0 : Y; glBindFramebuffer(GL_FRAMEBUFFER, target); glViewport(toX, toY + from, w, tall);
+            if (W == w * n && H == h * n) mean(n, big); else shrink((double)W / w, big);
+        }
+    }
     if (more) after(end, plain.texture, X, Y, w, h, look);
 }
 static void draw(int parts, const float *p, const uint32_t *c) {
@@ -133,7 +151,7 @@ void Painter::plots(int w, int h) {
 bool Painter::Buf::make(int W, int H, bool deep) {
     GLint most = 0, m2 = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &most); glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &m2); if (W > std::min(most, m2) || H > std::min(most, m2)) return false;
     while (glGetError() != GL_NO_ERROR) { /* an old one */ }
-    w = W; h = H; glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture); smooth(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    w = W; h = H; this->deep = deep; glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture); smooth(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glGenRenderbuffers(1, &depth); glGenFramebuffers(1, &id); glBindFramebuffer(GL_FRAMEBUFFER, id); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
     if (!deep) { if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true; free(); return false; }
     for (GLenum d : { (GLenum)0x81A6, (GLenum)GL_DEPTH_COMPONENT16 }) {      // (24 bits, or the 16 that every chip has)

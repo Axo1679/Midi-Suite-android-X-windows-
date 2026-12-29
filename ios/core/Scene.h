@@ -15,10 +15,13 @@ struct Tint {
 };
 /// Shapes with a colour at each corner as the graphics chip takes it (ABGR), collected for one frame.
 struct Quads {
-    std::vector<float> xy; std::vector<uint32_t> abgr; int n = 0;
+    std::vector<float> xy; std::vector<uint32_t> abgr; int n = 0, idle = 0;
     /// With a skin the shapes have pictures: where each corner lies in it.
     const Skin *skin = nullptr; std::vector<float> uv; float whiteU = 0, whiteV = 0; int plain = 0;       // (plain: how many of the first ones have no picture)
-    void clear() { n = 0; } void clear(const Skin *s) { n = 0; skin = s; if (s) { uv.resize(xy.size()); whiteU = (s->at[0] + s->at[2] / 2) / (float)s->w; whiteV = (s->at[1] + s->at[3] / 2) / (float)s->h; } }
+    void clear() { n = 0; } void clear(const Skin *s) {
+        // (what one full moment needed is given back when little of it has been used for a while)
+        if ((size_t)n * 8 * 8 > xy.size() || xy.size() <= 8 * 16384) idle = 0; else if (++idle >= 240) { idle = 0; const size_t k = xy.size() / 8 / 8; std::vector<float>(k * 8).swap(xy); std::vector<uint32_t>(k * 4).swap(abgr); std::vector<float>().swap(uv); }
+        n = 0; skin = s; if (!s && uv.capacity()) std::vector<float>().swap(uv); if (s) { uv.resize(xy.size()); whiteU = (s->at[0] + s->at[2] / 2) / (float)s->w; whiteV = (s->at[1] + s->at[3] / 2) / (float)s->h; } }
     void add(const Quads &o);
     /// A corner's colour as the chip takes it. Its opacity says how a picture is coloured and how solid it is: 255 to 192 times the colour, 128 as light, 0 to 63 by Skin::HARD (see falling::clear).
     static uint32_t chip(int c) { const uint32_t how = (uint32_t)c >> 24 & 3, t = (uint32_t)c >> 26; return (how == 1 ? t : how == 2 ? 128u : 255u - t) << 24 | (uint32_t)(c & 255) << 16 | (uint32_t)(c & 0xFF00) | (uint32_t)(c >> 16 & 255); }
@@ -85,8 +88,8 @@ public:
 private:
     std::shared_ptr<const Beat> beats; bool asked = false; const Beat *by = nullptr; std::vector<int64_t> rowAt; int64_t until = 0;      // (by: with tick based timing. rowAt: when each row of the picture begins then; until: when the picture's upper end is)
     int64_t at(int t) const { const int64_t us = t * (int64_t)song->unit; return by ? by->at(us) : us; }        // (where a note's start or end lies, in microseconds of time or of beats)
-    struct Share { Quads q; int seen = 0; std::vector<float> ends; std::vector<int> keys, hues; int over[129]; std::vector<int> gap; std::vector<notes::Seen> found; notes::Sight see; };
-    void globals(const ViewSettings &v, int64_t t); void background(Quads &q); void measures(Quads &q); void notes(Share &x, int k); void keys(Quads &q); void keysFlat(Quads &q); float piled(Share &x, int n) const; int bin(float y) const { return std::max(0, std::min(127, (int)((ny + ncy - y) / ncy * 128))); } float noteX(int k) const;
+    struct Share { Quads q; int seen = 0; std::vector<float> ends; std::vector<int> keys, hues; std::vector<int> gap; std::vector<notes::Seen> found; notes::Sight see; };
+    void globals(const ViewSettings &v, int64_t t); void background(Quads &q); void measures(Quads &q); void notes(Share &x, int k); void keys(Quads &q); void keysFlat(Quads &q); float noteX(int k) const;
     std::shared_ptr<Song> song; std::vector<Tint> tint; std::vector<int> tintsFor; bool tintsLoop = false; Tint bkg, red; int bkgFor = -1, redFor = -1;
     int w, h, startNote, endNote; float nx = 0, ny = 0, ncx, ncy, wcx, u = 1; int64_t now, span, rnd; bool clean, lines, flat, falling, neon, ticks = false, seen = false; std::unique_ptr<Falling> fall; float slim = 0.65f; int file = 0, behind = 0; std::unique_ptr<Quads> passing;      // (slim: a black key's width; file: which of the Synthesia view's keyboards)
     Share shares[PARTS]; const Tint *lit[129];

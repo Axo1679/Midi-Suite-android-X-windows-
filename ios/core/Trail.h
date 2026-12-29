@@ -51,8 +51,13 @@ private:
     /// The far rows stay what they are from frame to frame, so each is worked out once, 32 at a time, and kept until others need its place. By key and by how long a row is (1 << level).
     /// (bin: what 4 rows look like together, as the strips show them: 8 tops and 8 sides for each 32 rows; the part of it that is notes, and colours times that)
     struct Shelf { int level = -1; std::vector<int64_t> tag; std::vector<Row> row; std::vector<uint32_t> bin; };
+public:
+    /// Gives back what it has ready for its next picture. (while none is made)
+    void less() { for (auto &l : shelf) for (Shelf &x : l) x = Shelf(); for (auto &l : close_) for (auto &x : l) x.reset(); for (int k = 0; k < 257; k++) { more[k].clear(); std::vector<notes::Seen>().swap(keep[k]); std::vector<Seg>().swap(far[k]); kept[k] = 0; } }
+private:
     Shelf shelf[257][40]; std::map<int, Shelf> more[257]; struct Run { int at, count, level; int64_t first; }; std::vector<Run> runs;       // (runs: the far rows of this frame, by length; more: by run, for a length that comes again after another one, as where the tempo changes)
     int lighter = 0, darker = 0, deeper = 0; void round(uint32_t *c, bool side) const;
+    bool full(uint32_t c, int i) const; void close(uint32_t *B, int n, int k, int64_t now);
     struct Close { std::vector<int64_t> tag; std::vector<Row> row; }; std::unique_ptr<Close> close_[257][40]; void between(int k, Lane &l, Mesh &m, int64_t now, int n, const TrailSettings &s, const std::vector<Tint> &t, float camX, bool sides, float xa, float xb);       // (by key and level, for the rows of the single notes)
     int kept[257]; std::vector<notes::Seen> keep[257]; struct Seg { const Row *row; const uint32_t *bin; int at, n; }; std::vector<Seg> far[257];      // (by key: the notes to draw; the far bins, n of them from number at on, where they lie on the shelf)
     int tintsAt = -1; bool lightAt = false; std::vector<float> mid, faint_;     // (what the bins' colours were made with; where the middle of each bin is, and how much of it is left at the far end)
